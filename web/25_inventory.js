@@ -246,7 +246,7 @@ function renderLedger(chars) {
   const cap = rows.slice(0, 300);
   const det = `<div style="margin:12px 0 4px;font-weight:bold">明細${LED_KIND ? `（${esc(K[LED_KIND] || LED_KIND)}だけ <button class="ghost" id="ledkx">全部に戻す</button>）` : ""}<span class="muted" style="font-weight:normal">　${fmtN(rows.length)} 件${rows.length > cap.length ? `（新しい ${cap.length} 件を表示）` : ""}</span></div>
     <div class="tablewrap"><table class="invt"><thead><tr><th>日時</th>${LED_CHAR ? "" : "<th>キャラ</th>"}<th>何で</th><th class="n">金額</th><th>品物</th><th class="n">所持金</th></tr></thead><tbody>${cap.map((r) =>
-    `<tr><td>${esc(when(r.t))}</td>${LED_CHAR ? "" : `<td>${esc(cn(r.c))}${r.noa ? `<span class="sub">（N・換算）</span>` : ""}</td>`}<td>${esc(K[r.k] || r.k)}</td><td class="n ${ledCls(r.d)}">${r.d ? ledZ(r.d) : ""}</td><td>${ledItems(r)}</td><td class="n muted">${r.b == null ? "" : fmtN(r.b)}</td></tr>`).join("")}</tbody></table></div>`;
+    `<tr><td>${esc(when(r.t))}</td>${LED_CHAR ? "" : `<td>${esc(cn(r.c))}${r.noa ? `<span class="sub">（N・換算）</span>` : ""}</td>`}<td>${esc(K[r.k] || r.k)}${r.late ? `<span class="sub" title="${r.k === "trade" ? "取引でゼニーを渡したとき、ゲームは所持金の知らせを送ってきません。つぎに所持金が分かったときの差を、取引の分として出しています" : "ゲームがその場で知らせなかった増減が、ほかの売り買いのときに一緒に反映された分です（何の分かは通信からは分かりません）"}">（${r.k === "trade" ? "推定・金額はあとから" : "あとから反映"}）</span>` : ""}</td><td class="n ${ledCls(r.d)}">${r.d ? ledZ(r.d) : ""}</td><td>${ledItems(r)}</td><td class="n muted">${r.b == null ? "" : fmtN(r.b)}</td></tr>`).join("")}</tbody></table></div>`;
   $("#view").innerHTML = `${nav}${bar}${note}${sum}${kt}${dt}${det}`;
   ledBind();
 }

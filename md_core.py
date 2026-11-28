@@ -289,7 +289,9 @@ class MDCore(object):
         buf = self.raw_tail.get(key, b"") + data
         self.raw_tail[key] = buf[-40:]
         found = None
-        for aid in self.account_aids:
+        cc = self.conn.get(key)
+        own = cc.get("aid") if cc else None
+        for aid in ([own] if own is not None else self.account_aids):      # この接続の AID が分かっていれば、それだけ(近くにいる自分の別アカウントのキャラと取り違えない)
             a = struct.pack("<I", aid)
             i = buf.find(a)
             while i != -1 and found is None:
@@ -506,7 +508,9 @@ class MDCore(object):
             return
         if op in (OP_NAME, OP_NAME_ALL):
             (aid,) = struct.unpack_from("<I", pkt, 2)
-            mine = (c["aid"] is not None and aid == c["aid"]) or aid in self.account_aids
+            # 自分の別アカウントのキャラが近くにいる(取引の相手など)と、その名前の通信も届く。この接続の AID が分かっていれば、それと同じときだけ自分
+            # (2026-11-29 の動作ログ: Fox_Eleven の接続が、横にいた別アカウントの Fox_Zero に2秒だけ付けかわり、クエスト一覧が Fox_Zero に入っていた)
+            mine = aid == c["aid"] if c["aid"] is not None else aid in self.account_aids
             if mine:
                 name = cstr(pkt[6:30])
                 if good_name(name):
