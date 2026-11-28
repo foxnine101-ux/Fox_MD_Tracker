@@ -2,7 +2,8 @@
 
 2026-11-29 の動作ログの実測を、そのまま通信にして流す:
   07:57:02 所持金 82,089,476
-  07:59:27 081C(47個 × 1個 500,000)+ 00B1 905,589,476   → 買取露店 +23,500,000 と、あとから反映 +800,000,000 に分かれる
+  07:57:02 W倉庫を開いた(N鯖のキャラの 800K を為替にして運んだ)
+  07:59:27 081C(47個 × 1個 500,000)+ 00B1 905,589,476   → 買取露店 +23,500,000 と、為替の換金(あとから反映)+800,000,000 に分かれる
   08:00:03 00F0(取引成立)のあと所持金の知らせなし        → 08:10 のログインの差 -300,000,000 が「取引」になる
 """
 import os
@@ -36,7 +37,7 @@ def run():
     tmp = tempfile.mkdtemp()
     md = MD()
     L = ledger_core.Ledger(os.path.join(tmp, "家計簿.json"), md=md, id2name={"1001857": "ホーンテッドハウスプレイチケット"}, log=lambda *a: None)
-    L.last[NAME] = 82089476
+    L.last[NAME] = md.char_info[NAME]["zeny"] = 82089576
     k1 = ("18.182.57.202", 5121, "192.168.0.7", 58645)
     md.names[k1] = NAME
 
@@ -44,15 +45,26 @@ def run():
         NOW[0] += dt
         L.feed(key, pkt)
 
-    feed(k1, zeny(82089476))                        # この接続で最初の値(前回と同じ)
+    k0 = ("18.182.57.203", 5121, "192.168.0.7", 54142)
+    md.names[k0] = NAME
+    feed(k0, zeny(82089576))                        # 07:57:02 W倉庫を開いた(使用料 100z と種類4の一覧)
+    feed(k0, bytes.fromhex("090b2700" "04") + bytes(34))      # W倉庫(種類4)の一覧 0B09
+    feed(k0, zeny(82089476), 0.1)
+    NOW[0] += 2.0
+    L.tick()
+    assert [r["k"] for r in L.rows] == ["storage_fee"], L.rows
+    L.rows = []
+    L.forget(k0)
+    md.char_info[NAME]["zeny"] = 82089476           # 本物では char_core が所持金の通信のたびに書く
+    feed(k1, zeny(82089476), 35.0)                  # 07:57:37 マップ移動: この接続で最初の値(前回と同じ)
     s = L._c[k1]
     s["n41"][0x9A] = 1001857                         # 持ち物の番号 154 = チケット(本物は持ち物の一覧から引く)
-    feed(k1, bytes.fromhex("1c089a002f0020a10700"), 145.0)     # 081C 07:59:27 の実物
+    feed(k1, bytes.fromhex("1c089a002f0020a10700"), 110.0)     # 081C 07:59:27 の実物
     feed(k1, zeny(905589476), 0.05)
     NOW[0] += 2.0
     L.tick()
     rows = [(r["k"], r["d"], r.get("late")) for r in L.rows]
-    assert rows == [("late", 800000000, 1), ("bs_sell", 23500000, None)], rows
+    assert rows == [("kawase_in", 800000000, 1), ("bs_sell", 23500000, None)], rows
     assert L.rows[1]["p"] == 500000, L.rows[1]
     assert L.rows[0]["b"] == 82089476 + 800000000 and L.rows[1]["b"] == 905589476
 

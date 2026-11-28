@@ -78,6 +78,8 @@ class Ledger(object):
         self.tpend = {}             # キャラ -> ゼニーの知らせが来なかった取引の時刻(jRO は、取引でゼニーを渡した側に所持金の知らせを送らない)
         self.bsl = []               # 見た買取露店の一覧 [[時刻, ワールド, [[1個の値段, 品], ...]], ...](品の分からない売上を、あとから埋める)
         self._c = {}                # 接続 -> 状態
+        self._zt = {}               # キャラ -> 最後に所持金が動いた時刻
+        self._wsto = {}             # キャラ -> 最後に W倉庫の一覧を見た時刻(接続をまたいで覚える)
         self._dirty = False
         self._saved = 0.0
         self._diag = {}
@@ -184,7 +186,8 @@ class Ledger(object):
                     else:
                         self._add({"t": int(now), "c": name, "k": "unseen", "d": prev - old, "b": prev})
             if prev is not None and val != prev:
-                s["tx"].append({"t": now, "c": name, "d": val - prev, "b": val})
+                s["tx"].append({"t": now, "c": name, "d": val - prev, "b": val, "pt": self._zt.get(name)})
+                self._zt[name] = now           # 所持金が最後に動いた時刻(マップ移動で同じ値が届いただけでは進めない)
             if self.last.get(name) != val:
                 self.last[name] = val
                 self._dirty = True
@@ -219,6 +222,9 @@ class Ledger(object):
         if op in OP_LIST and len(pkt) >= 5:
             if op in (0x0B09, 0x0B39) and pkt[4] == 4:
                 s["ctx"]["wsto"] = now         # W倉庫の一覧(使用料の見分けに使う)
+                nm = self._name(key)
+                if nm:
+                    self._wsto[nm] = now       # 為替の移し替えの見分けに使う
             self._cart_list(s, op, pkt, now)
             return
         self._raw(op, pkt)
@@ -491,6 +497,8 @@ class Ledger(object):
         elif k in ("other_in", "other_out") and self._take_trade(tx["c"], t0):
             k = "trade"                        # 取引でゼニーを渡した分が、マップ移動などでやっと分かった
             row_late = True
+        elif k == "other_in" and self._kawase_late(tx, t0, d):
+            k, row_late = "kawase_in", True
         if d and its:
             n = sum(abs(x[1]) for x in its if x[0])
             ids = {x[0] for x in its if x[0]}
@@ -532,12 +540,21 @@ class Ledger(object):
                 return tp
         return None
 
+    def _kawase_late(self, tx, t0, z):
+        """W倉庫を開いたあと、ゲームが知らせなかった増額 = 為替の換金(ワールドの移し替え)とみる。
+        jRO の実測 2026-11-29: N鯖のキャラの 800K を為替にして W倉庫で B鯖へ運び、換金した 8億は、その場では所持金の知らせが来ず、
+        2分後の買取露店の売上と一緒に反映された(持ち物に為替が出入りする通信も無かった)。"""
+        w, pt = self._wsto.get(tx["c"]), tx.get("pt")
+        return z > 0 and w is not None and pt is not None and pt - WIN <= w <= t0
+
     def _late(self, s, tx, t0, z):
         """ゼニーの増減のうち、いっしょに届いた通信では説明できない残り z を、別の行にする(先に起きていた分なので、所持金はその前)。"""
         ctx = s["ctx"]
         tp = self._take_trade(tx["c"], t0)
         if tp:
             k, t = "trade", tp
+        elif self._kawase_late(tx, t0, z):
+            k, t = "kawase_in", t0
         elif z == -W_STORAGE_FEE and ctx.get("wsto") and abs(ctx["wsto"] - t0) <= WIN:
             k, t = "storage_fee", t0
         else:
