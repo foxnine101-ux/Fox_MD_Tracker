@@ -56,7 +56,9 @@ KINDS = {      # 種類 -> 画面の名前
     "buy": "買った", "sell": "売った", "other_in": "その他の収入", "other_out": "その他の支出",
     "storage_fee": "倉庫の使用料", "unseen": "見ていない間の増減",
     "kawase_in": "為替を換金", "kawase_out": "為替を買った",
+    "late": "あとから分かった増減",
 }
+TRADE_KEEP = 12 * 3600                 # 取引のあとゼニーの知らせが来なかったとき、この秒数のうちに分かった「何の分か分からない増減」を取引とみなす
 W_STORAGE_FEE = 100                    # W倉庫を開くと 100z(jRO の実測: -100z の10件すべてで、同じ時に種類4の倉庫の一覧が届いた)
 KAWASE_IDS = (25567, 25568)            # 1小為替・1000小為替(ゼニーを為替にして、W倉庫で別のワールドへ運ぶ)
 KAWASE_FROM = ("sell", "buy", "npc_sell", "npc_buy", "other_in", "other_out")   # 露店・買取露店での売り買いは相場の商いなので、そのまま
@@ -73,8 +75,11 @@ class Ledger(object):
         self.rows = []              # 明細 [{t, c, k, d, b, it:[[品, 個数(+増/-減), 精錬]], p?, ops?}]
         self.last = {}              # キャラ -> 最後に見た所持ゼニー(次のログインで「見ていない間の増減」を出す)
         self.t = 0                  # 最後に変わった時刻(画面が読み直す目安)
+        self.tpend = {}             # キャラ -> ゼニーの知らせが来なかった取引の時刻(jRO は、取引でゼニーを渡した側に所持金の知らせを送らない)
         self.bsl = []               # 見た買取露店の一覧 [[時刻, ワールド, [[1個の値段, 品], ...]], ...](品の分からない売上を、あとから埋める)
         self._c = {}                # 接続 -> 状態
+        self._zt = {}               # キャラ -> 最後に所持金が動いた時刻
+        self._wsto = {}             # キャラ -> 最後に W倉庫の一覧を見た時刻(接続をまたいで覚える)
         self._dirty = False
         self._saved = 0.0
         self._diag = {}
@@ -91,6 +96,7 @@ class Ledger(object):
             self.last = d.get("last") or {}
             self.t = d.get("t") or 0
             self.bsl = d.get("bsl") or []
+            self.tpend = d.get("tp") or {}
         except (OSError, ValueError):
             pass
         self._backfill()
@@ -102,7 +108,7 @@ class Ledger(object):
             cut = time.time() - KEEP_DAYS * 86400
             self.rows = [r for r in self.rows if r["t"] >= cut][-KEEP_ROWS:]
             self.bsl = [x for x in self.bsl if x[0] >= time.time() - BSL_KEEP][-200:]
-            data = json.dumps({"v": 1, "t": self.t, "rows": self.rows, "last": self.last, "bsl": self.bsl}, ensure_ascii=False, separators=(",", ":"))
+            data = json.dumps({"v": 1, "t": self.t, "rows": self.rows, "last": self.last, "bsl": self.bsl, "tp": self.tpend}, ensure_ascii=False, separators=(",", ":"))
             self._dirty = False
             self._saved = time.time()
         tmp = self.path + ".tmp"
@@ -173,9 +179,15 @@ class Ledger(object):
                 prev = info.get("zeny")
                 old = self.last.get(name)
                 if prev is not None and old is not None and prev != old:      # 前回見た値との差は「見ていない間」(別の PC・ツールを止めていた間など)
-                    self._add({"t": int(now), "c": name, "k": "unseen", "d": prev - old, "b": prev})
+                    tp = self._take_trade(name, now)
+                    if tp:          # 取引でゼニーを渡したのに知らせが来なかった分が、ここで分かった
+                        self._add({"t": int(tp), "c": name, "k": "trade", "d": prev - old, "b": prev, "late": 1})
+                        self.log("[家計簿] {} 取引の金額がログインで分かりました: {:+,}z(取引 {})".format(name, prev - old, time.strftime("%H:%M:%S", time.localtime(tp))))
+                    else:
+                        self._add({"t": int(now), "c": name, "k": "unseen", "d": prev - old, "b": prev})
             if prev is not None and val != prev:
-                s["tx"].append({"t": now, "c": name, "d": val - prev, "b": val})
+                s["tx"].append({"t": now, "c": name, "d": val - prev, "b": val, "pt": self._zt.get(name)})
+                self._zt[name] = now           # 所持金が最後に動いた時刻(マップ移動で同じ値が届いただけでは進めない)
             if self.last.get(name) != val:
                 self.last[name] = val
                 self._dirty = True
@@ -210,6 +222,9 @@ class Ledger(object):
         if op in OP_LIST and len(pkt) >= 5:
             if op in (0x0B09, 0x0B39) and pkt[4] == 4:
                 s["ctx"]["wsto"] = now         # W倉庫の一覧(使用料の見分けに使う)
+                nm = self._name(key)
+                if nm:
+                    self._wsto[nm] = now       # 為替の移し替えの見分けに使う
             self._cart_list(s, op, pkt, now)
             return
         self._raw(op, pkt)
@@ -249,7 +264,8 @@ class Ledger(object):
         elif op == OP_BS_SOLD and len(pkt) >= 10:
             idx, amt, z = struct.unpack_from("<HHI", pkt, 2)
             it = self._inv_item(key, idx)
-            s["hint"].append({"t": now, "k": "bs_sell", "id": it[0] if it else None, "n": -(amt or 1), "r": it[1] if it else 0, "z": z})
+            # 081C の金額は「1個の値段」(jRO の実測: 10個 × 731,000 = 7,310,000 の増額と一致)。個数 × 値段 = この売上でゼニーが増えた額
+            s["hint"].append({"t": now, "k": "bs_sell", "id": it[0] if it else None, "n": -(amt or 1), "r": it[1] if it else 0, "z": z, "amt": z * (amt or 1) if z else None})
         elif op in OP_BS_VIEW:
             s["ctx"]["bs"] = now
             if op == 0x0818:
@@ -294,6 +310,8 @@ class Ledger(object):
         elif op in OP_TRADE:
             if op == 0x00F0:
                 s["hint"].append({"t": now, "k": "trade"})
+                if len(pkt) >= 3 and pkt[2] == 0:          # 取引が成立した(0 = 成功)
+                    s["tdone"] = {"t": now, "c": self._name(key)}
             s["ctx"]["trade"] = now
 
     def _inv_item(self, key, idx):
@@ -370,6 +388,15 @@ class Ledger(object):
 
     # ---------- 取引にまとめる ----------
     def _close(self, key, s, now, force=False):
+        td = s.get("tdone")
+        if td and (force or now - td["t"] > 2 * WIN + 0.3) and not [tx for tx in s["tx"] if abs(tx["t"] - td["t"]) <= WIN]:
+            s["tdone"] = None
+            if td["c"]:
+                # 取引が成立したのに、ゼニーの知らせが来なかった(jRO はゼニーを渡した側に所持金を送らない。2026-11-29 -300M・11-23 -100M の実測)
+                # → つぎに「何の分か分からない増減」が分かったとき(ログイン時の差・ほかの売上に混ざった分)に、取引として記録する
+                self.tpend[td["c"]] = td["t"]
+                self._dirty = True
+                self.log("[家計簿] {} 取引が成立しましたが、ゼニーの知らせが来ませんでした(金額はつぎに所持金が分かったときに取引として記録します)".format(td["c"]))
         s["cartout"] = [h for h in s["cartout"] if now - h["t"] < CART_SEC + WIN and not h.get("used")]
         if not s["tx"]:
             cut = now - 5.0
@@ -456,12 +483,32 @@ class Ledger(object):
             k = "sell"
         else:
             k = "other_in" if d > 0 else "other_out"
+        if "trade" in hk:
+            s["tdone"] = None                  # 取引のゼニーの知らせが来た
+        late, row_late = None, False
+        if k == "bs_sell":
+            # 人の買取露店に売った通信(081C)には金額が入っている。ゼニーの増減がそれと違うときは、ゲームが知らせていなかった別の増減が混ざっている
+            # (jRO の実測 2026-11-29: 081C は 47個 × 500,000 = 23,500,000 なのに +823,500,000。8億は前に換金した為替の分が、このとき一緒に反映された)
+            amts = [h.get("amt") for h in hints if h["k"] == k]
+            if amts and all(amts):
+                known = sum(amts)
+                if known != d:
+                    late, d = d - known, known
+        elif k in ("other_in", "other_out") and self._take_trade(tx["c"], t0):
+            k = "trade"                        # 取引でゼニーを渡した分が、マップ移動などでやっと分かった
+            row_late = True
+        elif k == "other_in" and self._kawase_late(tx, t0, d):
+            k, row_late = "kawase_in", True
         if d and its:
             n = sum(abs(x[1]) for x in its if x[0])
             ids = {x[0] for x in its if x[0]}
             if n and len(ids) == 1:
                 price = abs(d) / n
+        if late:
+            self._late(s, tx, t0, late)
         row = {"t": int(t0), "c": tx["c"], "k": k, "d": d, "b": tx["b"]}
+        if row_late:
+            row["late"] = 1
         if its:
             row["it"] = its
         if price:
@@ -483,6 +530,39 @@ class Ledger(object):
             for (t, o, ln, raw) in s["ring"]:
                 if t0 - 10 <= t <= t0 + WIN and o not in (0x00B1, 0x0ACB):
                     self.log("[家計簿]   確認用 {:+.1f}秒 {:04X} {}バイト: {}".format(t - t0, o, ln, raw.hex()))
+
+    def _take_trade(self, name, now):
+        """ゼニーの知らせが来なかった取引があれば、その時刻を返して消す(TRADE_KEEP より古いものは捨てる)。"""
+        tp = self.tpend.pop(name, None) if name else None
+        if tp is not None:
+            self._dirty = True
+            if 0 <= now - tp <= TRADE_KEEP:
+                return tp
+        return None
+
+    def _kawase_late(self, tx, t0, z):
+        """W倉庫を開いたあと、ゲームが知らせなかった増額 = 為替の換金(ワールドの移し替え)とみる。
+        jRO の実測 2026-11-29: N鯖のキャラの 800K を為替にして W倉庫で B鯖へ運び、換金した 8億は、その場では所持金の知らせが来ず、
+        2分後の買取露店の売上と一緒に反映された(持ち物に為替が出入りする通信も無かった)。"""
+        w, pt = self._wsto.get(tx["c"]), tx.get("pt")
+        return z > 0 and w is not None and pt is not None and pt - WIN <= w <= t0
+
+    def _late(self, s, tx, t0, z):
+        """ゼニーの増減のうち、いっしょに届いた通信では説明できない残り z を、別の行にする(先に起きていた分なので、所持金はその前)。"""
+        ctx = s["ctx"]
+        tp = self._take_trade(tx["c"], t0)
+        if tp:
+            k, t = "trade", tp
+        elif self._kawase_late(tx, t0, z):
+            k, t = "kawase_in", t0
+        elif z == -W_STORAGE_FEE and ctx.get("wsto") and abs(ctx["wsto"] - t0) <= WIN:
+            k, t = "storage_fee", t0
+        else:
+            k, t = "late", t0
+        b = tx["b"] - (tx["d"] - z) if tx["b"] is not None else None
+        row = {"t": int(t), "c": tx["c"], "k": k, "d": z, "b": b, "late": 1}
+        self._add(row)
+        self.log("[家計簿] {} {:+,}z {}(いっしょに届いた売り買いの金額と合わない残りを分けました)".format(tx["c"], z, KINDS.get(k, k)))
 
     @staticmethod
     def _relabel(r):
