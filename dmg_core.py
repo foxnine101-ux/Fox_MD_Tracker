@@ -172,7 +172,7 @@ def _merge(x, v):
         x[i] += v[i]
     if len(v) > 7 and v[7] and (newer or not x[7]):
         x[7] = v[7]
-    for i in (8, 9):                        # [8]=エナジーコートがかかっていた回数 [9]=エナジーコートで軽減できる種類の攻撃を受けた回数
+    for i in (8, 9, 10, 11):                # [8]=エナジーコートがかかっていた回数 [9]=軽減できる種類の攻撃を受けた回数 [10]=かかっていたときのダメージ合計 [11]=かかっていないときのダメージ合計
         if len(v) > i:
             while len(x) <= i:
                 x.append(0)
@@ -1110,7 +1110,7 @@ class DmgCore(object):
             while len(st) < 7:
                 st.append(0)
             st[5 if kind == "物理・近接" else 6] += dmg  # [5]=近接の合計 [6]=遠距離の合計
-        while len(st) < 10:
+        while len(st) < 12:
             st.append(0)
         st[7] = dmg                                   # [7]=最新のダメージ
         coat = None                                   # エナジーコートが効く攻撃(物理・魔法)か。種類がわからない・固定ダメージは判定しない
@@ -1118,9 +1118,10 @@ class DmgCore(object):
             coat = 1 if self.coat_on.get(key) else 0
             st[9] += 1
             st[8] += coat
+            st[10 if coat else 11] += dmg
         gid = self._gear_set(name, now)
         if gid:                                       # 装備セットごとにも同じ形で数える
-            row = [1, dmg, dmg, now, max(div, 1), 0, 0, dmg, coat or 0, 0 if coat is None else 1]
+            row = [1, dmg, dmg, now, max(div, 1), 0, 0, dmg, coat or 0, 0 if coat is None else 1, dmg if coat else 0, dmg if coat == 0 else 0]
             if kind.startswith("物理・"):
                 row[5 if kind == "物理・近接" else 6] = dmg
             g = self.gstats.setdefault(name, {}).setdefault(where, {}).setdefault(gid, {})

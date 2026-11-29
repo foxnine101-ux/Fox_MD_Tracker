@@ -60,10 +60,10 @@ function dmgByGear(cs, w, W, G) {
     const gm = known || DMG_GEAR ? gearMain(id) : "_old";      // 装備セットのしくみになる前の記録(旧1, 旧2…)は、1つにまとめる
     const Gp = groups[gm] = groups[gm] || { rows: {}, full: id, last: 0 };
     for (const [k, v] of Object.entries(d)) {
-      const x = Gp.rows[k] = Gp.rows[k] || [0, 0, 0, 0, 0, new Set(), 0, 0, 0, "", 0, 0];
+      const x = Gp.rows[k] = Gp.rows[k] || [0, 0, 0, 0, 0, new Set(), 0, 0, 0, "", 0, 0, 0, 0];
       if (v[7] && (v[3] >= x[3] || !x[8])) { x[8] = v[7]; x[9] = c; }
       if (v[3] >= Gp.last) { Gp.last = v[3]; Gp.full = id; }
-      x[0] += v[0]; x[1] += v[1]; x[2] = Math.max(x[2], v[2]); x[3] = Math.max(x[3], v[3]); x[4] += v[4] || v[0]; x[5].add(c); x[6] += v[5] || 0; x[7] += v[6] || 0; x[10] += v[8] || 0; x[11] += v[9] || 0;
+      x[0] += v[0]; x[1] += v[1]; x[2] = Math.max(x[2], v[2]); x[3] = Math.max(x[3], v[3]); x[4] += v[4] || v[0]; x[5].add(c); x[6] += v[5] || 0; x[7] += v[6] || 0; x[10] += v[8] || 0; x[11] += v[9] || 0; x[12] += v[10] || 0; x[13] += v[11] || 0;
     }
   }
   const ids = Object.keys(groups).sort((a, b) => (a === "_old") - (b === "_old") || groups[b].last - groups[a].last);

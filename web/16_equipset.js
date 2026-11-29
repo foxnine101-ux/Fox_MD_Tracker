@@ -111,9 +111,9 @@ function mergeGear(g, gear) {
   if (ids.length === 1) return g[ids[0]];
   const out = {};
   for (const id of ids) for (const [k, v] of Object.entries(g[id])) {
-    const x = out[k] = out[k] || [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    const x = out[k] = out[k] || [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
     if (v[7] && (v[3] >= x[3] || !x[7])) x[7] = v[7];
-    x[0] += v[0]; x[1] += v[1]; x[2] = Math.max(x[2], v[2]); x[3] = Math.max(x[3], v[3]); x[4] += v[4] || 0; x[5] += v[5] || 0; x[6] += v[6] || 0; x[8] += v[8] || 0; x[9] += v[9] || 0;
+    x[0] += v[0]; x[1] += v[1]; x[2] = Math.max(x[2], v[2]); x[3] = Math.max(x[3], v[3]); x[4] += v[4] || 0; x[5] += v[5] || 0; x[6] += v[6] || 0; x[8] += v[8] || 0; x[9] += v[9] || 0; x[10] += v[10] || 0; x[11] += v[11] || 0;
   }
   return out;
 }
@@ -124,10 +124,10 @@ function dmgMerge(chars, gear) {      // {MD: {"相手|技": [回数, 合計, �
   for (const c of chars) for (const [where, d] of Object.entries(src(c))) {
     const W = out[where] = out[where] || {};
     for (const [k, v] of Object.entries(d)) {
-      const x = W[k] = W[k] || [0, 0, 0, 0, 0, new Set(), 0, 0, 0, "", 0, 0];
+      const x = W[k] = W[k] || [0, 0, 0, 0, 0, new Set(), 0, 0, 0, "", 0, 0, 0, 0];
       if (v[7] && (v[3] >= x[3] || !x[8])) { x[8] = v[7]; x[9] = c; }      // [8] 最新のダメージ、[9] そのときのキャラ
       x[0] += v[0]; x[1] += v[1]; x[2] = Math.max(x[2], v[2]); x[3] = Math.max(x[3], v[3]); x[4] += v[4] || v[0]; x[5].add(c);
-      x[6] += v[5] || 0; x[7] += v[6] || 0; x[10] += v[8] || 0; x[11] += v[9] || 0;
+      x[6] += v[5] || 0; x[7] += v[6] || 0; x[10] += v[8] || 0; x[11] += v[9] || 0; x[12] += v[10] || 0; x[13] += v[11] || 0;
     }
   }
   return out;
@@ -146,7 +146,12 @@ function mobTag(who) {
 }
 const eleTag = (e) => e ? e.split("/").map((x) => `<span class="ek ek-${esc(x)}">${esc(x)}</span>`).join("") : "";
 // エナジーコート: かかっていた回数 / 軽減できる攻撃(物理・魔法)を受けた回数。固定ダメージなど種類のわからない攻撃は数えない
-const coatTag = (on, n) => !n ? `<span class="muted">-</span>` : `<span class="coat ${on ? "coat-on" : "coat-off"}" title="エナジーコートがかかっていた回数 / 軽減できる攻撃（物理・魔法）を受けた回数。アイコンの通信が見えなかったときは「かかっていない」として数えています">🛡${on}/${n}</span>`;
+const coatTag = (on, n, sOn, sOff) => {
+  if (!n) return `<span class="muted">-</span>`;
+  const off = n - on, aOn = on ? Math.round(sOn / on) : 0, aOff = off ? Math.round(sOff / off) : 0;
+  const cmp = on && off ? `\nコートあり 平均${fmtN(aOn)}（${on}回）／なし 平均${fmtN(aOff)}（${off}回）${aOff ? `\n差 ${Math.round((aOn - aOff) * 100 / aOff)}%（ばらつきがあるので回数が多いほど当てになります）` : ""}` : "\n（ありとなし両方の記録がたまると平均を比べられます）";
+  return `<span class="coat ${on ? "coat-on" : "coat-off"}" title="エナジーコートがかかっていた回数 / 軽減できる攻撃（物理・魔法）を受けた回数。アイコンの通信が見えなかったときは「かかっていない」として数えています${cmp}">🛡${on}/${n}</span>`;
+};
 const kindTag = (k, tip) => k ? `<span class="kd kd-${esc(k.split("・")[0])}" title="${esc(tip ? k + "（" + tip + "）" : KIND_TIP[k] || k)}">${esc(k)}${tip ? "<sup>*</sup>" : ""}</span>` : "";
 // 行の種類: 物理は、記録した近接/遠距離の合計([6][7])があればそれで分ける
 function rowKind(skill, v) {
@@ -179,7 +184,7 @@ function dmgTable(W, showChars, limit, go) {       // go = {md, gear}: 各行に
   for (const [k, v] of rows) {
     const [who, skill] = k.split("|");
     const [kd, el, tip] = rowKind(skill, v);
-    h += `<tr><td class="l">${esc(who)}${mobTag(who)}</td><td class="l ${skill === "通常攻撃" ? "muted" : ""}">${esc(skill)}</td><td class="l">${kindTag(kd, tip)}</td><td class="l">${eleTag(el)}</td><td>${fmtN(v[0])}</td><td class="dm-max">${fmtN(v[2])}</td><td>${fmtN(Math.round(v[1] / v[0]))}</td><td>${v[8] ? fmtN(v[8]) : `<span class="muted">-</span>`}</td><td>${coatTag(v[10] || 0, v[11] || 0)}</td>${showChars ? `<td class="l muted">${esc([...v[5]].map(cn).join("・"))}</td>` : ""}<td class="muted">${v[3] ? when(v[3]) : ""}</td>${sim ? `<td><button class="ghost simgo" data-simgo="${esc(JSON.stringify([v[9] || [...v[5]][0] || "", go.md, who, skill, go.gear || ""]))}" title="この攻撃を、この装備で受けたものとして、被ダメシミュを開きます（別の装備なら耐えられたか）">シミュ</button></td>` : ""}</tr>`;
+    h += `<tr><td class="l">${esc(who)}${mobTag(who)}</td><td class="l ${skill === "通常攻撃" ? "muted" : ""}">${esc(skill)}</td><td class="l">${kindTag(kd, tip)}</td><td class="l">${eleTag(el)}</td><td>${fmtN(v[0])}</td><td class="dm-max">${fmtN(v[2])}</td><td>${fmtN(Math.round(v[1] / v[0]))}</td><td>${v[8] ? fmtN(v[8]) : `<span class="muted">-</span>`}</td><td>${coatTag(v[10] || 0, v[11] || 0, v[12] || 0, v[13] || 0)}</td>${showChars ? `<td class="l muted">${esc([...v[5]].map(cn).join("・"))}</td>` : ""}<td class="muted">${v[3] ? when(v[3]) : ""}</td>${sim ? `<td><button class="ghost simgo" data-simgo="${esc(JSON.stringify([v[9] || [...v[5]][0] || "", go.md, who, skill, go.gear || ""]))}" title="この攻撃を、この装備で受けたものとして、被ダメシミュを開きます（別の装備なら耐えられたか）">シミュ</button></td>` : ""}</tr>`;
   }
   return h + `</tbody></table>`;
 }
