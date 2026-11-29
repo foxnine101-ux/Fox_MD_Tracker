@@ -151,6 +151,28 @@ class Shared(object):
                 out[k] = [self.checked, days[lastd][1], lastd, med]
         return out
 
+    def s30(self):
+        """倉庫整理用: {番号: [受け取った時刻, 直近 MED_DAYS 日の件数, 中央値(件数で重みづけ), 最安, 最高, いちばん新しい日]}。
+        日ごとの値しか無いので、中央値は「日ごとの中央値」を件数で重みづけした真ん中(本当の中央値に近い)。"""
+        out, since = {}, _day_ago(MED_DAYS)
+        with self.lock:
+            for k, days in self.d["items"].items():
+                rows = [(d, v) for d, v in days.items() if d >= since and v and v[1] is not None]
+                if not rows:
+                    continue
+                pts = sorted((v[1], v[0] or 0) for _, v in rows)
+                n = sum(c for _, c in pts)
+                med, acc = pts[-1][0], 0
+                for p, c in pts:
+                    acc += c
+                    if acc >= n / 2.0:
+                        med = p
+                        break
+                mins = [v[2] for _, v in rows if v[2] is not None]
+                maxs = [v[3] for _, v in rows if v[3] is not None]
+                out[k] = [self.checked, n, med, min(mins) if mins else None, max(maxs) if maxs else None, max(d for d, _ in rows)]
+        return out
+
     def status(self):
         with self.lock:
             return {"t": self.d["t"], "items": len(self.d["items"]), "err": self.err, "checked": self.checked}

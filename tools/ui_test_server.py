@@ -25,7 +25,7 @@ for k in ("CONFIG_FILE", "STATE_FILE", "CHAR_STATE_FILE", "DMG_FILE", "SKILL_FIX
         setattr(mt, k, os.path.join(T, os.path.basename(getattr(mt, k))))
 if a.data:      # 計算機のスロット・家計簿も、本物の写しを一時フォルダに入れて読む(本物のファイルは書かない)
     import shutil
-    for _f in (mt.SIM_CHARS_FILE, mt.LEDGER_FILE):
+    for _f in (mt.SIM_CHARS_FILE, mt.LEDGER_FILE, mt.MARKET_FILE, mt.SHARED_FILE):      # 相場(自分で取った・身内の共有)も写しを読む
         _sc = os.path.join(a.data, os.path.basename(_f))
         if os.path.exists(_sc):
             shutil.copy(_sc, _f)

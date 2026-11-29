@@ -28,6 +28,13 @@ KEEP = 60              # 1回に取る取引は、新しい順に何件まで取
 TRADES_MAX = 400       # 1つの品について、取り込んだ取引を何件まで覚えておくか(取り直すたびに足していく。重なりは捨てる。グラフ用)
 HIST_MAX = 400         # 取り直すたびの 中央値・最低・最高 の記録を何回ぶん覚えておくか(グラフ用)
 TIMEOUT = 20
+# ---- 倉庫整理の「少しずつ取りにいく」(画面でオンにしたときだけ) ----
+CRAWL_GAP = 60         # 1品ごとの間(秒)。1品 = 公式への通信1回(取引の一覧だけ。概要と品のページは取らない)
+CRAWL_DAY_MAX = 200    # 1日(日本時間)に取りにいく品の上限
+CRAWL_FRESH = 7 * 86400        # 取引のある品は、この間は取り直さない
+CRAWL_FRESH_NONE = 30 * 86400  # 取引が1件も無かった品は、この間は取り直さない
+CRAWL_REST = 30 * 60           # 公式が混んでいる(429・5xx)ときに休む時間
+STAT_DAYS = 30                 # 代表値(中央値など)に使う日数
 
 
 class Market(object):
@@ -41,6 +48,11 @@ class Market(object):
         self._clock, self._sleep = clock, sleep
         self.log = log or (lambda *a: None)
         self.dirty = False
+        self.queue = []          # 少しずつ取りにいく品の番号(先頭から)
+        self.crawl_on = False
+        self.rest_until = 0.0
+        self.crawl_err = ""
+        self._crawler = None
         self.load()
 
     def load(self):
@@ -128,6 +140,16 @@ class Market(object):
                 out[k] = [r["t"], last, tr["d"] if tr else "", (r.get("summary") or {}).get("median")]
         return out
 
+    def s30(self):
+        """倉庫整理用: {番号: [取った時刻, 30日の件数, 中央値, q1, 最安, 最高]}。30日の代表値を持つ記録だけ。"""
+        out = {}
+        with self.lock:
+            for k, r in self.data.items():
+                st = isinstance(r, dict) and r.get("t") and r.get("s30")
+                if st:
+                    out[k] = [r["t"], st.get("n", 0), st.get("med"), st.get("q1"), st.get("min"), st.get("max")]
+        return out
+
     @staticmethod
     def shape(log, summary):
         """公式の返事 → 保存する形(取引は新しい順に KEEP 件)。"""
@@ -148,6 +170,91 @@ class Market(object):
             summ = {k: summary.get(k) for k in ("median", "min", "max", "min_date", "max_date")}
         return trades, summ, (len(log) if isinstance(log, list) else 0)
 
+    @staticmethod
+    def _jst_day(t):
+        return time.strftime("%Y-%m-%d", time.gmtime(t + 9 * 3600))
+
+    @classmethod
+    def stats(cls, log, now, days=STAT_DAYS):
+        """取引の一覧(公式の返事そのまま)から、直近 days 日の単価の {n, med, q1, min, max}。取引が無ければ n=0。
+        中央値 = 真ん中の値(値付けミスの高値・投げ売りに引っぱられにくい)。q1 = 安い方から 1/4 の値(早く売りたいときの目安)。"""
+        since = cls._jst_day(now - days * 86400)
+        ps = []
+        for x in log if isinstance(log, list) else []:
+            if not isinstance(x, dict) or str(x.get("log_date") or "")[:10] < since:
+                continue
+            try:
+                ps.append(int(x.get("price") or 0) // max(1, int(x.get("item_count") or 1)))
+            except (TypeError, ValueError):
+                continue
+        ps = sorted(p for p in ps if p > 0)
+        if not ps:
+            return {"n": 0, "days": days}
+        q = lambda f: ps[min(len(ps) - 1, int(f * (len(ps) - 1) + 0.5))]
+        return {"n": len(ps), "med": q(0.5), "q1": q(0.25), "min": ps[0], "max": ps[-1], "days": days}
+
+    def crawl_need(self, k):
+        """少しずつ取りにいく必要があるか(新しい記録があれば取らない)。"""
+        r = self.data.get(str(k))
+        if not r or not r.get("t") or r.get("err"):
+            return True
+        age = self._clock() - r["t"]
+        if "s30" not in r:                       # 「相場」ボタンで取った古い形(30日の代表値が無い)でも、6時間以内なら使い回す
+            return age > FRESH
+        return age > (CRAWL_FRESH_NONE if not (r["s30"] or {}).get("n") else CRAWL_FRESH)
+
+    def crawl_today(self):
+        day = self._jst_day(self._clock())
+        with self.lock:
+            return sum(1 for r in self.data.values() if isinstance(r, dict) and r.get("ct") and self._jst_day(r["ct"]) == day)
+
+    def crawl(self, ids, on=True):
+        """倉庫整理の画面から: 取りにいく品の一覧を置きかえる(必要なものだけ・並びはそのまま)。on=False で止める。"""
+        with self.lock:
+            self.crawl_on = bool(on)
+            seen, q = set(), []
+            for i in ids or []:
+                k = str(i)
+                if k.isdigit() and int(k) > 0 and k not in seen and self.crawl_need(k):
+                    seen.add(k)
+                    q.append(k)
+            self.queue = q[:2000] if self.crawl_on else []
+            start = self.crawl_on and self.queue and not (self._crawler and self._crawler.is_alive())
+            if start:
+                self._crawler = threading.Thread(target=self._crawl_loop, name="market-crawl", daemon=True)
+        st = self.crawl_state()                  # 取りにいき始める前の残り
+        if start:
+            self._crawler.start()
+        return st
+
+    def crawl_state(self):
+        with self.lock:
+            st = {"on": self.crawl_on, "left": len(self.queue), "gap": CRAWL_GAP, "day_max": CRAWL_DAY_MAX,
+                  "rest": max(0, int(self.rest_until - self._clock())), "err": self.crawl_err}
+        st["today"] = self.crawl_today()
+        return st
+
+    def _crawl_loop(self):
+        while True:
+            with self.lock:
+                if not self.crawl_on or not self.queue:
+                    return
+            if self._clock() < self.rest_until or self.crawl_today() >= CRAWL_DAY_MAX:
+                self._sleep(30)
+                continue
+            with self.lock:
+                k = self.queue.pop(0) if self.queue else None
+                busy = k in self.busy if k else True
+                if k and not busy:
+                    self.busy[k] = True
+            if not k or busy:
+                continue
+            self._run(k, light=True)
+            with self.lock:
+                if not self.crawl_on:
+                    return
+            self._sleep(CRAWL_GAP)
+
     def _page_name(self, k):
         try:
             h = self._fetch("/item/{}/".format(k), text=True)
@@ -156,26 +263,40 @@ class Market(object):
         m = re.search(r"<title>\s*(.*?)\s*\|\s*RO公式ツール\s*</title>", h, re.S)
         return html.unescape(m.group(1)).strip() if m else ""
 
-    def _run(self, k):
+    def _run(self, k, light=False):
+        """light = 倉庫整理の「少しずつ」: 取引の一覧だけ取る(公式への通信は1回)。概要(全期間の中央値)と品のページは取らない。"""
         err = ""
         try:
             q = urllib.parse.urlencode({"item_id": k, "make_flag": 0})
             log = self._fetch("/item_trade_log_filtered_search/?" + q)
-            summary = self._fetch("/item_trade_log_summary_filtered_search/?" + q)
-            trades, summ, total = self.shape(log, summary)
-            name = next((str(x.get("item_name")).strip() for x in log if isinstance(x, dict) and x.get("item_name")), "") if isinstance(log, list) else ""
-            pg = False
-            if not name:                                    # 取引が1件もない品でも、公式の品のページはある → 名前だけ、そこから読む
-                name, pg = self._page_name(k), True
             with self.lock:
                 old = self.data.get(k) or {}
+            summary = None if light else self._fetch("/item_trade_log_summary_filtered_search/?" + q)
+            trades, summ, total = self.shape(log, summary)
+            if light and not summ:
+                summ = old.get("summary")
+            name = next((str(x.get("item_name")).strip() for x in log if isinstance(x, dict) and x.get("item_name")), "") if isinstance(log, list) else ""
+            pg = False
+            if not name and not light:                      # 取引が1件もない品でも、公式の品のページはある → 名前だけ、そこから読む
+                name, pg = self._page_name(k), True
             trades = self.merge(old.get("trades"), trades)              # 取り直すたびに足していく(あとでグラフにするため、取った取引は捨てない)
             hist = list(old.get("hist") or [])
-            if summ:
+            if summ and not light:
                 hist.append([int(self._clock()), summ.get("median"), summ.get("min"), summ.get("max")])
-            rec = {"t": int(self._clock()), "summary": summ, "trades": trades, "total": total, "none": log == "none", "name": name or old.get("name") or "", "pg": pg or bool(old.get("pg")), "hist": hist[-HIST_MAX:]}      # name = 公式の品名(番号から名前を調べるのに使う)
+            rec = {"t": int(self._clock()), "summary": summ, "trades": trades, "total": total, "none": log == "none", "name": name or old.get("name") or "", "pg": pg or bool(old.get("pg")), "hist": hist[-HIST_MAX:],      # name = 公式の品名(番号から名前を調べるのに使う)
+                   "s30": self.stats(log, self._clock())}
+            if light:
+                rec["ct"] = int(self._clock())                  # 少しずつ取りにいった時刻(1日の上限を数える)
         except Exception as e:                              # つながらない・形が違う など。前の記録は消さない
             err = "{}: {}".format(type(e).__name__, e)
+            code = getattr(e, "code", 0) or 0
+            if code == 429 or 500 <= code < 600:            # 公式が混んでいる → 少しずつ取りにいくのを30分休む
+                with self.lock:
+                    self.rest_until = self._clock() + CRAWL_REST
+                    self.crawl_err = "公式が混んでいるようなので {} 分休みます({})".format(CRAWL_REST // 60, code)
+                if light:
+                    with self.lock:
+                        self.queue.insert(0, k)
             self.log("[相場] {} が取れませんでした: {}".format(k, err))
             rec = None
         with self.lock:
