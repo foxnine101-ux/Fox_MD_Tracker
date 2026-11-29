@@ -57,6 +57,8 @@ OP_ICON = {0x0983: 9, 0x043F: 9, 0x0196: 9}     # 値: オン/オフの位置は
 # エナジーコート(rAthena の EFST_ENERGYCOAT = 31)。かかっている間の被ダメ(物理・魔法)は SP の残りに応じて 6〜30% 減る
 # (rAthena battle.cpp: リニューアルでは BF_WEAPON/BF_MAGIC が対象。固定ダメージなど種類のわからない攻撃は判定しない)
 EFST_ENERGYCOAT = 31
+# エナジーコートで軽減できないと分かっている技(利用者の確認: アースクエイク)。ここの技は回数にも数えず「不明」扱い。増やすときは番号を足す
+COAT_EXEMPT = {653}
 OP_OPT = 0x0229
 OP_USE = {0x09CB: "<HiIIb", 0x011A: "<HhIIb"}
 OP_CAST = 0x07FB
@@ -1109,7 +1111,7 @@ class DmgCore(object):
             st.append(0)
         st[7] = dmg                                   # [7]=最新のダメージ
         coat = None                                   # エナジーコートが効く攻撃(物理・魔法)か。種類がわからない・固定ダメージは判定しない
-        if kind == "魔法" or kind.startswith("物理"):
+        if (kind == "魔法" or kind.startswith("物理")) and skid not in COAT_EXEMPT:
             coat = 1 if self.coat_on.get(key) else 0
             st[9] += 1
             st[8] += coat
