@@ -150,6 +150,7 @@ table.dm-t{width:100%;border-collapse:collapse;font-size:13px}
 table.dm-t th{font-size:11px;color:var(--muted);font-weight:600;padding:4px 6px;border-bottom:1px solid var(--line);position:static;min-width:0;max-width:none;white-space:nowrap;text-align:right;background:none}
 table.dm-t td{padding:5px 6px;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap}
 table.dm-t .l{text-align:left}
+.coat-on{color:#2a9d8f;font-weight:600}
 td.dm-max{font-weight:700}
 .eq-box{padding:10px 12px;margin-bottom:10px}
 .eq-h{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:6px}
