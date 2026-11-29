@@ -54,6 +54,9 @@ SELF_SPEED = 150        # 自分の歩く速さ(ミリ秒/セル)。わからな
 #   09CB [技2][Lv4][相手ID4][使った人ID4][結果1]  011A [技2][Lv2][相手ID4][使った人ID4][結果1]
 #   07FB [使った人4][相手4][x2][y2][技2][属性4][詠唱時間4][..]   (詠唱開始)
 OP_ICON = {0x0983: 9, 0x043F: 9, 0x0196: 9}     # 値: オン/オフの位置は 8
+# エナジーコート(rAthena の EFST_ENERGYCOAT = 31)。かかっている間の被ダメ(物理・魔法)は SP の残りに応じて 6〜30% 減る
+# (rAthena battle.cpp: リニューアルでは BF_WEAPON/BF_MAGIC が対象。固定ダメージなど種類のわからない攻撃は判定しない)
+EFST_ENERGYCOAT = 31
 OP_OPT = 0x0229
 OP_USE = {0x09CB: "<HiIIb", 0x011A: "<HhIIb"}
 OP_CAST = 0x07FB
@@ -164,6 +167,11 @@ def _merge(x, v):
         x[i] += v[i]
     if len(v) > 7 and v[7] and (newer or not x[7]):
         x[7] = v[7]
+    for i in (8, 9):                        # [8]=エナジーコートがかかっていた回数 [9]=エナジーコートで軽減できる種類の攻撃を受けた回数
+        if len(v) > i:
+            while len(x) <= i:
+                x.append(0)
+            x[i] += v[i]
 
 
 def load_skill_info(path):
@@ -270,6 +278,7 @@ class DmgCore(object):
         self.ails = {}                      # キャラ -> MD -> "状態異常|相手|技" -> [回数, 最後]
         self.acts = {}                      # キャラ -> MD -> "相手|技" -> [回数, 最後](ダメージの無い技)
         self.active = {}                    # 接続 -> いまかかっている状態異常の名前の集まり
+        self.coat_on = {}                   # 接続 -> エナジーコートがかかっているか(アイコンの通信から。見えていなければ無し)
         self.last_act = {}                  # 接続 -> 最後に受けた技 (時刻, 相手, 技)
         self.pos = {}                       # ID -> [x0, y0, x1, y1, 開始時刻, 速さ](いるマップの中だけ)
         self.me = {}                        # 接続 -> 自分の [x0, y0, x1, y1, 開始時刻, 速さ]
@@ -796,6 +805,8 @@ class DmgCore(object):
 
     def _pos(self, key, op, pkt):
         """位置の通信を残すだけ(読み方を確かめてから距離に使う)。MD の中のときだけ。"""
+        if op in (0x0091, 0x0092):
+            self.coat_on.pop(key, None)         # マップ移動のあとは、かかっている効果のアイコンが送り直される
         c = self.md.conn.get(key) or {}
         if "@" not in (c.get("map") or ""):
             return
@@ -813,6 +824,10 @@ class DmgCore(object):
             if not self._mine(key, aid):
                 return
             on = pkt[8] != 0
+            if icon == EFST_ENERGYCOAT:
+                self.coat_on[key] = on
+                self._raw_st(key, tag, pkt, {"icon": icon, "on": on, "name": "エナジーコート"}, keep=True)
+                return
             name = AILMENT_ICON.get(icon)
             self._raw_st(key, tag, pkt, {"icon": icon, "on": on, "name": name or ""}, keep=bool(name))
             if name:
@@ -1090,12 +1105,17 @@ class DmgCore(object):
             while len(st) < 7:
                 st.append(0)
             st[5 if kind == "物理・近接" else 6] += dmg  # [5]=近接の合計 [6]=遠距離の合計
-        while len(st) < 8:
+        while len(st) < 10:
             st.append(0)
         st[7] = dmg                                   # [7]=最新のダメージ
+        coat = None                                   # エナジーコートが効く攻撃(物理・魔法)か。種類がわからない・固定ダメージは判定しない
+        if kind == "魔法" or kind.startswith("物理"):
+            coat = 1 if self.coat_on.get(key) else 0
+            st[9] += 1
+            st[8] += coat
         gid = self._gear_set(name, now)
         if gid:                                       # 装備セットごとにも同じ形で数える
-            row = [1, dmg, dmg, now, max(div, 1), 0, 0, dmg]
+            row = [1, dmg, dmg, now, max(div, 1), 0, 0, dmg, coat or 0, 0 if coat is None else 1]
             if kind.startswith("物理・"):
                 row[5 if kind == "物理・近接" else 6] = dmg
             g = self.gstats.setdefault(name, {}).setdefault(where, {}).setdefault(gid, {})
@@ -1105,7 +1125,7 @@ class DmgCore(object):
                 g[k] = row
         self.recent.append({"t": now, "char": name, "md": where, "src": who, "skill": skill,
                             "skid": skid, "lv": lv, "dmg": dmg, "hits": max(div, 1), "crit": 1 if crit else 0,
-                            "kind": kind, "ele": ele, "est": 1 if est else 0, "dist": dist, "gear": gid})
+                            "kind": kind, "ele": ele, "est": 1 if est else 0, "dist": dist, "gear": gid, "coat": coat})
         del self.recent[:-RECENT_MAX]
         self.changed = True
 

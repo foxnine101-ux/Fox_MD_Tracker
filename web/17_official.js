@@ -60,10 +60,10 @@ function dmgByGear(cs, w, W, G) {
     const gm = known || DMG_GEAR ? gearMain(id) : "_old";      // 装備セットのしくみになる前の記録(旧1, 旧2…)は、1つにまとめる
     const Gp = groups[gm] = groups[gm] || { rows: {}, full: id, last: 0 };
     for (const [k, v] of Object.entries(d)) {
-      const x = Gp.rows[k] = Gp.rows[k] || [0, 0, 0, 0, 0, new Set(), 0, 0, 0, ""];
+      const x = Gp.rows[k] = Gp.rows[k] || [0, 0, 0, 0, 0, new Set(), 0, 0, 0, "", 0, 0];
       if (v[7] && (v[3] >= x[3] || !x[8])) { x[8] = v[7]; x[9] = c; }
       if (v[3] >= Gp.last) { Gp.last = v[3]; Gp.full = id; }
-      x[0] += v[0]; x[1] += v[1]; x[2] = Math.max(x[2], v[2]); x[3] = Math.max(x[3], v[3]); x[4] += v[4] || v[0]; x[5].add(c); x[6] += v[5] || 0; x[7] += v[6] || 0;
+      x[0] += v[0]; x[1] += v[1]; x[2] = Math.max(x[2], v[2]); x[3] = Math.max(x[3], v[3]); x[4] += v[4] || v[0]; x[5].add(c); x[6] += v[5] || 0; x[7] += v[6] || 0; x[10] += v[8] || 0; x[11] += v[9] || 0;
     }
   }
   const ids = Object.keys(groups).sort((a, b) => (a === "_old") - (b === "_old") || groups[b].last - groups[a].last);
@@ -117,8 +117,8 @@ function renderDmg(chars, now) {
       <p class="hint">攻撃を受けたときの装備です。上の「装備」で選ぶと、その装備のときの被ダメだけを見られます（装備を比べるとき用）。DEF・MDEFは通信の値。鎧の属性と耐性は、着ている装備・カード・エンチャント・ランダムオプションから出した目安です（セット効果・精錬などの条件つきの効果、スキルや薬・属性付与などの一時的な効果は入りません）。</p>`;
   }
   if (rec.length) {
-    h += `<h2>最近受けた攻撃</h2><div class="panel tablewrap"><table class="dm-t"><thead><tr><th>時刻</th><th class="l">キャラ</th><th class="l">場所</th><th class="l">相手</th><th class="l">技</th><th class="l">種類</th><th class="l">属性</th><th>ダメージ</th><th>装備</th><th></th></tr></thead><tbody>`;
-    for (const r of rec) h += `<tr><td class="muted">${when(r.t)}</td><td class="l">${esc(cn(r.char))}</td><td class="l muted">${esc(dmgPlace(r.md))}</td><td class="l">${esc(r.src)}${mobTag(r.src)}</td><td class="l">${esc(r.skill)}${r.lv > 0 ? ` <span class="muted">Lv${r.lv}</span>` : ""}</td><td class="l">${kindTag(r.kind ?? kindOf(r.skill)[0], r.est ? `距離${r.dist}セルから` : "")}</td><td class="l">${eleTag(r.ele ?? kindOf(r.skill)[1])}</td><td>${fmtN(r.dmg)}${r.hits > 1 ? ` <span class="muted">(${r.hits}ヒット)</span>` : ""}${r.crit ? ' <span class="tag">クリ</span>' : ""}</td><td>${gearTag(G, r.gear)}</td><td>${typeof LOCAL !== "undefined" && LOCAL ? `<button class="ghost simgo" data-simgo="${esc(JSON.stringify([r.char, r.md, r.src, r.skill]))}" title="この攻撃を選んだ状態で、計算機の「被ダメシミュ」を開きます（別の装備なら耐えられたか）">検証</button>` : ""}</td></tr>`;
+    h += `<h2>最近受けた攻撃</h2><div class="panel tablewrap"><table class="dm-t"><thead><tr><th>時刻</th><th class="l">キャラ</th><th class="l">場所</th><th class="l">相手</th><th class="l">技</th><th class="l">種類</th><th class="l">属性</th><th>ダメージ</th><th title="エナジーコートがかかっていたか（物理・魔法の攻撃だけ判定）">EC</th><th>装備</th><th></th></tr></thead><tbody>`;
+    for (const r of rec) h += `<tr><td class="muted">${when(r.t)}</td><td class="l">${esc(cn(r.char))}</td><td class="l muted">${esc(dmgPlace(r.md))}</td><td class="l">${esc(r.src)}${mobTag(r.src)}</td><td class="l">${esc(r.skill)}${r.lv > 0 ? ` <span class="muted">Lv${r.lv}</span>` : ""}</td><td class="l">${kindTag(r.kind ?? kindOf(r.skill)[0], r.est ? `距離${r.dist}セルから` : "")}</td><td class="l">${eleTag(r.ele ?? kindOf(r.skill)[1])}</td><td>${fmtN(r.dmg)}${r.hits > 1 ? ` <span class="muted">(${r.hits}ヒット)</span>` : ""}${r.crit ? ' <span class="tag">クリ</span>' : ""}</td><td>${r.coat == null ? `<span class="muted" title="固定ダメージなど、エナジーコートが効くか分からない攻撃">不明</span>` : r.coat ? `<span class="coat coat-on" title="エナジーコートがかかっていた（ダメージは軽減されたあとの数字）">🛡</span>` : `<span class="muted" title="エナジーコートはかかっていなかった（アイコンが見えなかった場合も含む）">-</span>`}</td><td>${gearTag(G, r.gear)}</td><td>${typeof LOCAL !== "undefined" && LOCAL ? `<button class="ghost simgo" data-simgo="${esc(JSON.stringify([r.char, r.md, r.src, r.skill]))}" title="この攻撃を選んだ状態で、計算機の「被ダメシミュ」を開きます（別の装備なら耐えられたか）">検証</button>` : ""}</td></tr>`;
     h += `</tbody></table></div>`;
   }
   h += `<p class="hint">自分のキャラが受けたダメージだけを、通信から記録しています（耐性で減ったあとの数字）。相手の名前は画面に出てきたときの名前（横の「人間・大型 闇4」などはラトリオのモンスターデータ。マウスを乗せると Lv・HP）、技の名前はラトリオのデータから。種類（物理・魔法など）と属性は通信に入っていないので、技の番号からスキルのデータ（rAthena）で出しています。モンスターの通常攻撃は物理・無属性。物理の近接/遠距離は当たったときの距離（3セルより遠いと遠距離）で決まるので、技だけで決まらないものは位置の通信から出した距離で決めています（<sup>*</sup>付き＝距離からの推定。ずれることもあります）。位置がわからなかったものは「物理」と出ます。状態変化で属性が変わっているときは反映されません。「受けた状態異常」は自分の頭の上のアイコンから数えていて、なる直前（3秒以内）に受けた技を原因としています（マウスを乗せると原因の内訳）。「ダメージの無い技」は脱衣・クァグマイアなど、自分に使われたけどダメージが無かった技です。</p>`;
