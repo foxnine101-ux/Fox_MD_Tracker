@@ -290,6 +290,15 @@ def load_servers():
         pass
 
 
+def _view_flag(name):
+    """表示の設定.json の真偽の設定を1つ読む(読めなければ False)。"""
+    try:
+        with open(VIEW_SETTINGS_FILE, "r", encoding="utf-8") as f:
+            return bool(json.load(f).get(name))
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
 def on_char_rename(old, new):
     """サーバーを分ける前の「名前」だけの記録を「名前@サーバー」へ引き継いだ(装備・被ダメも付けかえる)。"""
     if CHARS is not None:
@@ -572,6 +581,12 @@ def start_live_server(core, lock, cfg):
                 with lock:
                     out = CHARS.inv_view() if CHARS is not None else {"chars": {}, "stores": {}, "names": {}}
                 return self._send(200, json.dumps(out, ensure_ascii=False), "application/json; charset=utf-8")
+            if path == "/api/wh-prices" and self._local_only():   # 倉庫整理: 30日の代表値(身内の共有相場と、自分で取った相場)と、少しずつ取りにいく状況。通信はしない
+                out = {"shared": SHARED.s30() if SHARED is not None else {}, "own": MARKET.s30() if MARKET is not None else {},
+                       "push": {"on": _view_flag("mkPush"), "n": SHARED.pushed if SHARED is not None else 0, "err": SHARED.push_err if SHARED is not None else "",
+                                "key": bool(SHARED is not None and LIC is not None and LIC.data_key("zatta-write", fetch=False))},
+                       "crawl": MARKET.crawl_state() if MARKET is not None else {"on": False, "left": 0}}
+                return self._send(200, json.dumps(out, ensure_ascii=False), "application/json; charset=utf-8")
             if path == "/api/market" and self._local_only() and MARKET is not None:       # 相場。id=アイテム番号・refresh=1 で取り直し(裏で取る。画面は少し待ってまた読む)
                 q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
                 if q.get("brief"):                       # 一覧用: 覚えている相場の要約(通信はしない)。自分で取ったものが無い・古い品は共有相場で埋める
@@ -723,6 +738,18 @@ def start_live_server(core, lock, cfg):
                 err = "" if ok else (getattr(tray_, "last_error", "") if tray_ else "トレイが起動していません")
                 print("[マッスルマーチ] 通知のテスト: {}{}".format("送りました(画面に出るかは Windows の設定しだい)" if ok else "送れませんでした 理由=", err))
                 return self._send(200, json.dumps({"ok": ok, "err": err}, ensure_ascii=False), "application/json; charset=utf-8")
+            if self.path.split("?")[0] == "/api/market-crawl" and self._local_only():   # 倉庫整理: 相場を少しずつ取りにいく {on, ids}(ids は取りにいく順。新しい記録がある品は飛ばす)
+                try:
+                    n = int(self.headers.get("Content-Length") or 0)
+                    b = json.loads(self.rfile.read(min(n, 200000)).decode("utf-8"))
+                    if MARKET is None or not isinstance(b, dict):
+                        raise ValueError
+                    st = MARKET.crawl([int(x) for x in (b.get("ids") or [])[:2000] if str(x).isdigit()], on=bool(b.get("on")))
+                    if b.get("on"):
+                        print("[相場] 倉庫整理: 少しずつ取りにいきます 残り{}品(1品{}秒おき・今日{}/{}品)".format(st["left"], st["gap"], st["today"], st["day_max"]))
+                    return self._send(200, json.dumps(st, ensure_ascii=False), "application/json; charset=utf-8")
+                except (ValueError, TypeError):
+                    return self._send(400, b"{}", "application/json")
             if self.path.split("?")[0] == "/api/equipset" and self._local_only():
                 try:
                     n = int(self.headers.get("Content-Length") or 0)
@@ -2083,8 +2110,12 @@ def main():
     global SHARED
     try:
         SHARED = zatta_core.Shared(SHARED_FILE, key=lambda: LIC.data_key("zatta") if LIC is not None else "", log=print,
-                                   drop=lambda: LIC.drop_data_key("zatta") if LIC is not None else None)
+                                   drop=lambda: LIC.drop_data_key("zatta") if LIC is not None else None,
+                                   wkey=lambda: LIC.data_key("zatta-write") if LIC is not None and _view_flag("mkPush") else "",
+                                   wdrop=lambda: LIC.drop_data_key("zatta-write") if LIC is not None else None)
         SHARED.start()
+        if MARKET is not None:      # トラッカーで取った相場を、拡張の DB(身内の共有相場)にも送る。画面の設定 mkPush がオンで、書き込み用の合言葉をもらえたときだけ
+            MARKET.on_daily = lambda rows: SHARED.push(rows) if SHARED is not None and rows and _view_flag("mkPush") else None
     except Exception as e:
         print("[共有相場] 使えません:", e)
         SHARED = None

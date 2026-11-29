@@ -181,7 +181,7 @@ function ledByItem(rows) {      // 品物ごとの売り買いの合計。品が
   return { m, skip };
 }
 function invNav(slots) {
-  return `<div class="simnav" id="invnav"><button data-invsub="all" class="${INVSUB === "all" ? "on" : ""}" title="全キャラの持ち物とすべての倉庫から探す">全部から探す</button><button data-invsub="bag" class="${INVSUB === "bag" ? "on" : ""}">持ち物</button>${slots.map((s) => `<button data-invsub="${esc(s.id)}" class="${INVSUB === s.id ? "on" : ""}" ${s.st ? "" : `style="opacity:.55"`}>${esc(s.label)}</button>`).join("")}<button data-invsub="ledger" class="${INVSUB === "ledger" ? "on" : ""}" title="ゼニーの増減と、そのとき動いた品（露店・買取露店・メールなど）">家計簿</button></div>`;
+  return `<div class="simnav" id="invnav"><button data-invsub="all" class="${INVSUB === "all" ? "on" : ""}" title="全キャラの持ち物とすべての倉庫から探す">全部から探す</button><button data-invsub="bag" class="${INVSUB === "bag" ? "on" : ""}">持ち物</button>${slots.map((s) => `<button data-invsub="${esc(s.id)}" class="${INVSUB === s.id ? "on" : ""}" ${s.st ? "" : `style="opacity:.55"`}>${esc(s.label)}</button>`).join("")}<button data-invsub="wh" class="${INVSUB === "wh" ? "on" : ""}" title="別の倉庫に分かれている品・置いておく意味のうすい安い品を探す（31_warehouse.js）">倉庫整理</button><button data-invsub="ledger" class="${INVSUB === "ledger" ? "on" : ""}" title="ゼニーの増減と、そのとき動いた品（露店・買取露店・メールなど）">家計簿</button></div>`;
 }
 function ledLoad() {
   if (LED_LOADING) return;
@@ -292,6 +292,7 @@ function ledBind() {
 
 function renderInventory(chars) {
   if (INVSUB === "ledger") { renderLedger(chars); return; }
+  if (INVSUB === "wh") { renderWarehouse(chars); return; }
   if (!INV || INV_T !== ((DATA && DATA.inv_t) || 0)) invLoad();
   if (!INV) { $("#view").innerHTML = `<div class="panel empty">読み込んでいます…</div>`; return; }
   const cur = nowChar() || lastChar();
