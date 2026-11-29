@@ -163,7 +163,23 @@ function invAllTable() {      // 全部の持ち物・倉庫から探す(同じ�
 }
 
 // ---------- 家計簿(ゼニーの増減と、そのとき動いた品。ledger_core。/api/ledger。この PC だけ) ----------
-let LED = null, LED_T = -1, LED_LOADING = false, LED_SRV = "*", LED_CHAR = "", LED_DAYS = +(store.get("md_leddays") || 7), LED_KIND = "";
+let LED = null, LED_T = -1, LED_LOADING = false, LED_SRV = "*", LED_CHAR = "", LED_DAYS = +(store.get("md_leddays") || 7), LED_KIND = "", LED_ITEM = "", LED_SUM = store.get("md_ledsum") || "kind";
+const LED_SELL = new Set(["vend_sell", "bs_sell", "npc_sell", "sell"]), LED_BUY = new Set(["vend_buy", "vend_buy_mail", "bs_buy", "npc_buy", "buy"]);
+function ledByItem(rows) {      // 品物ごとの売り買いの合計。品が1種類に決まっている明細だけ(品不明・何種類も混ざった明細は数えない)
+  const m = new Map();
+  let skip = 0;
+  for (const r of rows) {
+    const sell = LED_SELL.has(r.k);
+    if (!sell && !LED_BUY.has(r.k)) continue;
+    const it = r.it || [], ids = new Set(it.map((x) => x[0]));
+    if (!it.length || ids.size !== 1 || ids.has(null) || ids.has(0)) { skip++; continue; }
+    const id = String(it[0][0]), n = it.reduce((a, x) => a + Math.abs(x[1]), 0);
+    const e = m.get(id) || { sn: 0, sz: 0, sc: 0, bn: 0, bz: 0, bc: 0 };
+    if (sell) { e.sn += n; e.sz += r.d; e.sc++; } else { e.bn += n; e.bz += r.d; e.bc++; }
+    m.set(id, e);
+  }
+  return { m, skip };
+}
 function invNav(slots) {
   return `<div class="simnav" id="invnav"><button data-invsub="all" class="${INVSUB === "all" ? "on" : ""}" title="全キャラの持ち物とすべての倉庫から探す">全部から探す</button><button data-invsub="bag" class="${INVSUB === "bag" ? "on" : ""}">持ち物</button>${slots.map((s) => `<button data-invsub="${esc(s.id)}" class="${INVSUB === s.id ? "on" : ""}" ${s.st ? "" : `style="opacity:.55"`}>${esc(s.label)}</button>`).join("")}<button data-invsub="ledger" class="${INVSUB === "ledger" ? "on" : ""}" title="ゼニーの増減と、そのとき動いた品（露店・買取露店・メールなど）">家計簿</button></div>`;
 }
@@ -223,7 +239,7 @@ function renderLedger(chars) {
   if (LED_CHAR && !cl.includes(LED_CHAR)) LED_CHAR = "";
   const cut = LED_DAYS ? (() => { const d = new Date(); d.setHours(0, 0, 0, 0); return d.getTime() / 1000 - (LED_DAYS - 1) * 86400; })() : 0;
   const rows0 = inSrv.filter((r) => (!LED_CHAR || r.c === LED_CHAR) && r.t >= cut);
-  const rows = rows0.filter((r) => !LED_KIND || r.k === LED_KIND);
+  const rows = rows0.filter((r) => (!LED_KIND || r.k === LED_KIND) && (!LED_ITEM || (r.it || []).some((x) => String(x[0]) === LED_ITEM)));
   const isKw = (r) => r.k === "kawase_in" || r.k === "kawase_out";
   const real = rows0.filter((r) => r.k !== "unseen" && !(ALLW && isKw(r)));      // 全ワールドでは、為替はワールド間の移し替えなので収入・支出に入れない(足すと二重になる)
   const kwRows = ALLW ? rows0.filter(isKw) : [], kwSum = kwRows.reduce((a, r) => a + r.d, 0);
@@ -240,14 +256,24 @@ function renderLedger(chars) {
   const kinds = [...byK].sort((a, b) => Math.abs(b[1].z) - Math.abs(a[1].z));
   const kt = `<div class="tablewrap"><table class="invt"><thead><tr><th>何で</th><th class="n">回数</th><th class="n">金額</th></tr></thead><tbody>${kinds.map(([k, e]) =>
     `<tr data-ledk="${esc(k)}" style="cursor:pointer${LED_KIND === k ? ";background:var(--line)" : ""}" title="押すと明細をこれだけにします"><td>${esc(K[k] || k)}${k === "unseen" || (ALLW && (k === "kawase_in" || k === "kawase_out")) ? `<span class="sub">（収入・支出に入れない）</span>` : ""}</td><td class="n">${fmtN(e.n)}</td><td class="n ${ledCls(e.z)}">${ledZ(e.z)}</td></tr>`).join("")}</tbody></table></div>`;
+  const sw = `<div class="simnav" style="margin:4px 0">${[["kind", "何で"], ["item", "品物ごと"]].map(([k, l]) => `<button data-ledsum="${k}" class="${LED_SUM === k ? "on" : ""}">${l}</button>`).join("")}</div>`;
+  let it = "";
+  if (LED_SUM === "item") {
+    const { m, skip } = ledByItem(rows0);
+    const list = [...m].sort((a, b) => (b[1].sz + b[1].bz) - (a[1].sz + a[1].bz) || b[1].sz - a[1].sz);
+    const avg = (z, n) => (n ? fmtN(Math.round(Math.abs(z) / n)) : "");
+    it = list.length ? `<div class="tablewrap"><table class="invt"><thead><tr><th>品物</th><th class="n">売った個数</th><th class="n">売上</th><th class="n">平均（1個）</th><th class="n">買った個数</th><th class="n">支出</th><th class="n">差し引き</th></tr></thead><tbody>${list.map(([id, e]) =>
+      `<tr data-ledi="${esc(id)}" style="cursor:pointer${LED_ITEM === id ? ";background:var(--line)" : ""}" title="押すと明細をこの品だけにします"><td>${esc(ledName(+id))}</td><td class="n">${e.sn ? fmtN(e.sn) : ""}</td><td class="n ok">${e.sz ? ledZ(e.sz) : ""}</td><td class="n muted">${avg(e.sz, e.sn)}</td><td class="n">${e.bn ? fmtN(e.bn) : ""}</td><td class="n warn">${e.bz ? ledZ(e.bz) : ""}</td><td class="n ${ledCls(e.sz + e.bz)}">${ledZ(e.sz + e.bz)}</td></tr>`).join("")}</tbody></table></div>` : `<div class="panel empty">この期間の売り買いで、品の分かっている記録はまだありません。</div>`;
+    it += `<div class="muted" style="margin-top:4px">露店・買取露店・NPC での売り買いを、品物ごとに足しています（取引・メール・為替は入れていません）。${skip ? `品不明や、何種類もいっしょに動いた明細 ${fmtN(skip)} 件は入っていません（明細で品を決めると入ります）。` : ""}</div>`;
+  }
   const days = [...byDay].sort((a, b) => b[0].localeCompare(a[0]));
   const dt = days.length > 1 ? `<div class="tablewrap" style="margin-top:8px"><table class="invt"><thead><tr><th>日</th><th class="n">収入</th><th class="n">支出</th><th class="n">差し引き</th></tr></thead><tbody>${days.slice(0, 60).map(([d, e]) =>
     `<tr><td>${esc(d.slice(5).replace("-", "/"))}</td><td class="n ok">${ledZ(e.i)}</td><td class="n warn">${ledZ(-e.o)}</td><td class="n ${ledCls(e.i - e.o)}">${ledZ(e.i - e.o)}</td></tr>`).join("")}</tbody></table></div>` : "";
   const cap = rows.slice(0, 300);
-  const det = `<div style="margin:12px 0 4px;font-weight:bold">明細${LED_KIND ? `（${esc(K[LED_KIND] || LED_KIND)}だけ <button class="ghost" id="ledkx">全部に戻す</button>）` : ""}<span class="muted" style="font-weight:normal">　${fmtN(rows.length)} 件${rows.length > cap.length ? `（新しい ${cap.length} 件を表示）` : ""}</span></div>
+  const det = `<div style="margin:12px 0 4px;font-weight:bold">明細${LED_KIND || LED_ITEM ? `（${[LED_KIND ? esc(K[LED_KIND] || LED_KIND) : "", LED_ITEM ? esc(ledName(+LED_ITEM)) : ""].filter(Boolean).join("・")}だけ <button class="ghost" id="ledkx">全部に戻す</button>）` : ""}<span class="muted" style="font-weight:normal">　${fmtN(rows.length)} 件${rows.length > cap.length ? `（新しい ${cap.length} 件を表示）` : ""}</span></div>
     <div class="tablewrap"><table class="invt"><thead><tr><th>日時</th>${LED_CHAR ? "" : "<th>キャラ</th>"}<th>何で</th><th class="n">金額</th><th>品物</th><th class="n">所持金</th></tr></thead><tbody>${cap.map((r) =>
     `<tr><td>${esc(when(r.t))}</td>${LED_CHAR ? "" : `<td>${esc(cn(r.c))}${r.noa ? `<span class="sub">（N・換算）</span>` : ""}</td>`}<td>${esc(K[r.k] || r.k)}${r.late ? `<span class="sub" title="${r.k === "trade" ? "取引でゼニーを渡したとき、ゲームは所持金の知らせを送ってきません。つぎに所持金が分かったときの差を、取引の分として出しています" : "ゲームがその場で知らせなかった増減が、ほかの売り買いのときに一緒に反映された分です（何の分かは通信からは分かりません）"}">（${r.k === "trade" ? "推定・金額はあとから" : "あとから反映"}）</span>` : ""}</td><td class="n ${ledCls(r.d)}">${r.d ? ledZ(r.d) : ""}</td><td>${ledItems(r)}</td><td class="n muted">${r.b == null ? "" : fmtN(r.b)}</td></tr>`).join("")}</tbody></table></div>`;
-  $("#view").innerHTML = `${nav}${bar}${note}${sum}${kt}${dt}${det}`;
+  $("#view").innerHTML = `${nav}${bar}${note}${sum}${sw}${LED_SUM === "item" ? it : kt + dt}${det}`;
   ledBind();
 }
 function ledBind() {
@@ -258,7 +284,9 @@ function ledBind() {
   on("#ledsrv", (x) => { LED_SRV = x; LED_CHAR = ""; });
   on("#ledchar", (x) => { LED_CHAR = x; });
   on("#leddays", (x) => { LED_DAYS = +x; store.set("md_leddays", String(LED_DAYS)); });
-  const kx = $("#ledkx"); if (kx) kx.onclick = () => { LED_KIND = ""; render(); };
+  const kx = $("#ledkx"); if (kx) kx.onclick = () => { LED_KIND = ""; LED_ITEM = ""; render(); };
+  v.querySelectorAll("[data-ledsum]").forEach((b) => b.onclick = () => { LED_SUM = b.dataset.ledsum; store.set("md_ledsum", LED_SUM); render(); });
+  v.querySelectorAll("[data-ledi]").forEach((tr) => tr.onclick = () => { LED_ITEM = LED_ITEM === tr.dataset.ledi ? "" : tr.dataset.ledi; render(); });
   v.querySelectorAll("[data-ledfix]").forEach((b) => b.onclick = (e) => { e.preventDefault(); ledFix(+b.dataset.ledt, b.dataset.ledc, +b.dataset.ledfix, +b.dataset.ledd); });
 }
 
