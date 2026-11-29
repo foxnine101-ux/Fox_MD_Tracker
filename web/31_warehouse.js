@@ -107,7 +107,7 @@ function whCrawlBar(rows) {
 function whPushBox() {      // 取った相場を拡張の DB(身内の共有相場)にも送るか(SETTINGS.mkPush。初期はオフ)
   const p = (WH && WH.push) || {}, on = !!SETTINGS.mkPush;
   const st = !on ? "" : p.err ? `<span class="warn">送れませんでした: ${esc(p.err)}</span>` : p.n ? `送った日 ${fmtN(p.n)}` : p.key ? "" : "（送るための合言葉をまだもらっていません。取れたときにもらいにいきます）";
-  return `<label class="muted" title="このツールが公式から取った相場（日ごとの 件数・中央値・最安・最高）を、拡張「RO相場自動記録」の DB にも足します。キャラ・持ち物・個数は送りません"><input type="checkbox" id="whpush" ${on ? "checked" : ""}> 取った相場を拡張の DB にも送る</label> <span class="muted">${st}</span>`;
+  return `<label class="muted" title="このツールが公式から取った相場（日ごとの 件数・中央値・最安・最高）を、拡張「RO相場自動記録」の DB にも足します。キャラ名・持っている個数は送りません。ただし倉庫整理で取りにいくのは倉庫にある品なので、送った品の番号から「誰かが持っている」ことは推測できます"><input type="checkbox" id="whpush" ${on ? "checked" : ""}> 取った相場を拡張の DB にも送る</label> <span class="muted">${st}</span>`;
 }
 
 function renderWarehouse(chars) {

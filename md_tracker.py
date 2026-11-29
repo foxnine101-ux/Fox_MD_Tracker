@@ -48,7 +48,7 @@ try:
 except Exception:
     char_core = None
 
-VERSION = "2.58.101"
+VERSION = "2.58.102"
 try:
     from edition import DEV   # 開発版かどうか(ビルドで書きかわる)
 except Exception:
@@ -1451,6 +1451,8 @@ def market_brief():
         a, b = own.get(k), sh.get(k)
         if a and (not b or str(a[2] or "")[:10] >= str(b[2] or "")):
             out[k] = list(a) + ["m"]
+            if out[k][3] is None and b:         # 少しずつ取った記録には中央値が無い → 共有相場の中央値で補う
+                out[k][3] = b[3]
         else:
             out[k] = list(b) + ["s"]
     return out

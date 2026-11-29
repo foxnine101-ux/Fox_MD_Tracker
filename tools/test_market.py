@@ -84,6 +84,36 @@ m2 = market_core.Market(os.path.join(d, "b.json"), clock=clock, sleep=lambda s: 
 m2._fetch = lambda p, text=False: []
 st = m2.crawl([1, 2, 3], on=False)
 check(not st["on"] and m2._crawler is None, "オフのときは取りにいかない")
+# 3b) いつも失敗する品は3回であきらめて、ほかの品は進む・断られたら止まる
+def run_with(code, ids, name):
+    mm = market_core.Market(os.path.join(d, name), clock=clock, sleep=lambda s: NOW.__setitem__(0, NOW[0] + s))
+    seen = []
+
+    def f(p, text=False):
+        seen.append(p)
+        if "item_id=1&" in p:
+            raise urllib.error.HTTPError(p, code, "x", None, None)
+        return []
+    mm._fetch = f
+    mm.crawl(ids)
+    t = mm._crawler
+    if t:
+        t.join(5)
+    return mm, seen
+
+
+mm, seen = run_with(500, [1, 2, 3], "e.json")
+check(len([c for c in seen if "item_id=1&" in c]) == 3 and "2" in mm.data and "3" in mm.data, "500 の品は後ろに回して3回まで {}".format(seen))
+mm, seen = run_with(403, [1, 2, 3], "f.json")
+check(len(seen) == 1 and not mm.crawl_state()["on"] and mm.crawl_state()["err"], "403 は止める {}".format(seen))
+light = market_core.Market(os.path.join(d, "g.json"), clock=clock, sleep=lambda s: None)
+light.data["9"] = {"t": NOW[0] - 100, "ct": NOW[0] - 100, "name": "x", "summary": None, "trades": []}
+asked = []
+light._run = lambda k: asked.append(k)
+light.ask(9)
+time.sleep(0.2)
+check(asked == ["9"], "少しずつ取った記録は「相場」ボタンで取り直す")
+
 # 4) 拡張の DB と同じ形の日ごとの値(2026-11-29 に公式ページの「時間の宝石」で、単価 = price ÷ item_count が表の値と一致するのを確認)
 real = [{"log_date": "2026-11-29 13:58:59.000", "price": 11400000, "item_count": "20", "world": "Noatun"},
         {"log_date": "2026-11-29 13:03:07.000", "price": "32000000", "item_count": "40", "world": "Breidablik"},

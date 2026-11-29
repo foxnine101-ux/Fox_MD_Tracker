@@ -51,6 +51,7 @@ class Market(object):
         self.queue = []          # 少しずつ取りにいく品の番号(先頭から)
         self.crawl_on = False
         self.rest_until = 0.0
+        self.fails = {}            # 少しずつ取りにいって失敗した回数
         self.crawl_err = ""
         self._crawler = None
         self.on_daily = None     # 取引の一覧を取れたとき、日ごとの値(拡張の DB と同じ形)を渡す先。md_tracker が身内の共有相場へ送る
@@ -102,7 +103,7 @@ class Market(object):
             r = self.data.get(k)
             if k in self.busy or self._clock() < self.rest_until:
                 return
-            if r and r.get("t") and not r.get("err") and (r.get("name") or r.get("pg")) and self._clock() - r["t"] < FRESH and not force:      # 名前が無く、品のページも見ていない古い記録は、名前のために取り直す
+            if r and r.get("t") and not r.get("err") and (r.get("name") or r.get("pg")) and not (r.get("ct") and not r.get("summary")) and self._clock() - r["t"] < FRESH and not force:      # 名前が無く、品のページも見ていない古い記録は、名前のために取り直す
                 return
             if r and r.get("t") and force and self._clock() - r["t"] < 60:       # 連打で何度も取りにいかない
                 return
@@ -273,6 +274,9 @@ class Market(object):
         """倉庫整理の画面から: 取りにいく品の一覧を置きかえる(必要なものだけ・並びはそのまま)。on=False で止める。"""
         with self.lock:
             self.crawl_on = bool(on)
+            self.fails = {}
+            if on:
+                self.crawl_err = "" if self._clock() >= self.rest_until else self.crawl_err
             seen, q = set(), []
             for i in ids or []:
                 k = str(i)
@@ -359,7 +363,14 @@ class Market(object):
                     self.crawl_err = "公式が混んでいるようなので {} 分休みます({})".format(CRAWL_REST // 60, code)
                 if light:
                     with self.lock:
-                        self.queue.insert(0, k)
+                        self.fails[k] = self.fails.get(k, 0) + 1
+                        if self.fails[k] < 3:           # 後ろに回す(同じ品でいつも失敗しても、ほかの品が進むように)。3回失敗したらあきらめる
+                            self.queue.append(k)
+            elif light and code in (401, 403):          # 公式に断られた → 取りにいくのをやめる
+                with self.lock:
+                    self.crawl_on = False
+                    self.queue = []
+                    self.crawl_err = "公式に断られたので、取りにいくのを止めました({})".format(code)
             self.log("[相場] {} が取れませんでした: {}".format(k, err))
             rec = None
         if rec is not None and self.on_daily:

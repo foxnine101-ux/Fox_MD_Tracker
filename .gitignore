@@ -49,3 +49,10 @@ tools/dp_cache/
 ランタンハント.json
 相場.json
 相場.json.tmp
+
+# 相場(公式から集めたもの。配らない)
+相場.json.tmp
+相場_取得回数.json
+相場_取得回数.json.tmp
+共有相場.json
+共有相場.json.tmp
