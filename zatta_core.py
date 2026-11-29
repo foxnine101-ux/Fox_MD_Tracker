@@ -30,8 +30,12 @@ def _day_ago(n):
 
 
 class Shared(object):
-    def __init__(self, path, key=lambda: "", log=None, url=URL, drop=lambda: None):
+    def __init__(self, path, key=lambda: "", log=None, url=URL, drop=lambda: None, wkey=lambda: "", wdrop=lambda: None):
         self.path, self.key, self.log, self.url, self.drop = path, key, log or (lambda *a: None), url, drop      # drop = 覚えた合言葉を捨てる(401 のとき。次にもらい直す)
+        self.wkey, self.wdrop = wkey, wdrop       # 書き込み用の合言葉(POST /daily だけ)。利用キーの Worker から受け取る。無ければ送らない
+        self.sent = {}                            # "番号/日" -> 送った件数(同じ件数なら送り直さない)
+        self.push_err = ""
+        self.pushed = 0
         self.lock = threading.Lock()
         self.d = {"t": "", "items": {}}      # items: {アイテム番号: {日: [件数, 中央値, 最安, 最高]}}(通常のワールド・絞り込みなしの値だけ)
         self.err = ""
@@ -59,6 +63,51 @@ class Shared(object):
         req = urllib.request.Request(self.url + path, headers={"Authorization": "Bearer " + tok, "User-Agent": "Fox_MD_Tracker"})
         with urllib.request.urlopen(req, timeout=TIMEOUT, context=netutil.CTX) as r:
             return json.loads(r.read().decode("utf-8"))
+
+    def push(self, rows):
+        """トラッカーで取った相場(日ごとの値・拡張と同じ形)を身内の DB へ送る。送るのは 品の番号・日・件数・中央値・最安・最高 だけ
+        (キャラ・アカウント・持ち物の個数・端末名は送らない)。DB 側は「同じ日は件数が多い方」を残すので、少ない件数で上書きはしない。
+        手元にすでに同じか多い件数の日は送らない。合言葉が無ければ何もしない。送れた行の数を返す(-1 = 合言葉なし)。"""
+        tok = (self.wkey() or "").strip()
+        if not tok:
+            return -1
+        up = []
+        with self.lock:
+            for r in rows or []:
+                k = "{}/{}".format(r["id"], r["day"])
+                have = (self.d["items"].get(str(r["id"])) or {}).get(r["day"])
+                if self.sent.get(k, 0) >= r["cnt"] or (have and have[0] >= r["cnt"]):
+                    continue
+                up.append(r)
+        n = 0
+        for i in range(0, len(up), 400):
+            part = up[i:i + 400]
+            req = urllib.request.Request(self.url + "/daily", data=json.dumps(part).encode("utf-8"), method="POST",
+                                         headers={"Authorization": "Bearer " + tok, "Content-Type": "application/json", "User-Agent": "Fox_MD_Tracker"})
+            try:
+                with urllib.request.urlopen(req, timeout=TIMEOUT, context=netutil.CTX) as res:
+                    res.read()
+            except urllib.error.HTTPError as e:
+                self.push_err = "HTTP {}".format(e.code)
+                if e.code in (401, 403):       # 合言葉が変わった・書き込みが許されていない → 捨てて次にもらい直す
+                    self.wdrop()
+                self.log("[共有相場] 送れませんでした:", self.push_err)
+                return n
+            except Exception as e:
+                self.push_err = str(e)[:120]
+                self.log("[共有相場] 送れませんでした:", e)
+                return n
+            with self.lock:
+                for r in part:
+                    self.sent["{}/{}".format(r["id"], r["day"])] = r["cnt"]
+            self.merge([[r["id"], 0, "", "", "", "n", r["day"], r["cnt"], r["med"], r["min"], r["max"]] for r in part])      # 手元の共有相場にも足す
+            n += len(part)
+        if n:
+            self.pushed += n
+            self.push_err = ""
+            self.save()
+            self.log("[共有相場] トラッカーで取った相場を {} 日分 送りました".format(n))
+        return n
 
     def merge(self, rows):
         """/latest の行 [番号, make, 精錬, カード, 超越, 種類, 日, 件数, 中央値, 最安, 最高] を足す。同じ日は件数が多い方。"""

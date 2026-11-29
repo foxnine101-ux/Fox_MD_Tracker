@@ -99,7 +99,14 @@ function whCrawlBar(rows) {
   return `<div class="invbar"><span>相場が分かる品 <b>${fmtN(known)}</b> / ${fmtN(all)} 種類</span>
     <button class="ghost" id="whcrawl" data-need="${need.join(",")}" ${!c.on && !need.length ? "disabled" : ""} title="身内の共有相場（拡張の DB）にも、自分で取った相場にも無い品だけ、公式ツールの露店の取引を ${c.gap || 60} 秒に1品ずつ取りにいきます（1日 ${c.day_max || 200} 品まで・この画面で止められます）">${c.on ? "止める" : `相場を少しずつ取りにいく（${fmtN(need.length)} 品）`}</button>
     <span class="muted">${state}</span>
+    ${whPushBox()}
     <label class="muted">しきい値 <select id="whcut">${WH_CUTS.map((v) => `<option value="${v}" ${v === WH_CUT ? "selected" : ""}>${mktYen(v)}</option>`).join("")}</select></label></div>`;
+}
+
+function whPushBox() {      // 取った相場を拡張の DB(身内の共有相場)にも送るか(SETTINGS.mkPush。初期はオフ)
+  const p = (WH && WH.push) || {}, on = !!SETTINGS.mkPush;
+  const st = !on ? "" : p.err ? `<span class="warn">送れませんでした: ${esc(p.err)}</span>` : p.n ? `送った日 ${fmtN(p.n)}` : p.key ? "" : "（送るための合言葉をまだもらっていません。取れたときにもらいにいきます）";
+  return `<label class="muted" title="このツールが公式から取った相場（日ごとの 件数・中央値・最安・最高）を、拡張「RO相場自動記録」の DB にも足します。キャラ・持ち物・個数は送りません"><input type="checkbox" id="whpush" ${on ? "checked" : ""}> 取った相場を拡張の DB にも送る</label> <span class="muted">${st}</span>`;
 }
 
 function renderWarehouse(chars) {
@@ -124,6 +131,7 @@ function whBind() {
   const v = $("#view");
   v.querySelectorAll("[data-invsub]").forEach((b) => b.onclick = () => { INVSUB = b.dataset.invsub; store.set("md_invsub", INVSUB); render(); });
   const ic = $("#invchar"); if (ic) ic.onchange = () => { INV_CHAR = ic.value; render(); };
+  const pb = $("#whpush"); if (pb) pb.onchange = () => { SETTINGS.mkPush = pb.checked; saveSettings(); render(); };
   const cut = $("#whcut"); if (cut) cut.onchange = () => { WH_CUT = +cut.value; store.set("md_whcut", String(WH_CUT)); render(); };
   const cb = $("#whcrawl");
   if (cb) cb.onclick = async () => {

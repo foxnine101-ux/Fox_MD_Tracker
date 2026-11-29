@@ -290,6 +290,15 @@ def load_servers():
         pass
 
 
+def _view_flag(name):
+    """表示の設定.json の真偽の設定を1つ読む(読めなければ False)。"""
+    try:
+        with open(VIEW_SETTINGS_FILE, "r", encoding="utf-8") as f:
+            return bool(json.load(f).get(name))
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
 def on_char_rename(old, new):
     """サーバーを分ける前の「名前」だけの記録を「名前@サーバー」へ引き継いだ(装備・被ダメも付けかえる)。"""
     if CHARS is not None:
@@ -574,6 +583,8 @@ def start_live_server(core, lock, cfg):
                 return self._send(200, json.dumps(out, ensure_ascii=False), "application/json; charset=utf-8")
             if path == "/api/wh-prices" and self._local_only():   # 倉庫整理: 30日の代表値(身内の共有相場と、自分で取った相場)と、少しずつ取りにいく状況。通信はしない
                 out = {"shared": SHARED.s30() if SHARED is not None else {}, "own": MARKET.s30() if MARKET is not None else {},
+                       "push": {"on": _view_flag("mkPush"), "n": SHARED.pushed if SHARED is not None else 0, "err": SHARED.push_err if SHARED is not None else "",
+                                "key": bool(SHARED is not None and LIC is not None and LIC.data_key("zatta-write", fetch=False))},
                        "crawl": MARKET.crawl_state() if MARKET is not None else {"on": False, "left": 0}}
                 return self._send(200, json.dumps(out, ensure_ascii=False), "application/json; charset=utf-8")
             if path == "/api/market" and self._local_only() and MARKET is not None:       # 相場。id=アイテム番号・refresh=1 で取り直し(裏で取る。画面は少し待ってまた読む)
@@ -2099,8 +2110,12 @@ def main():
     global SHARED
     try:
         SHARED = zatta_core.Shared(SHARED_FILE, key=lambda: LIC.data_key("zatta") if LIC is not None else "", log=print,
-                                   drop=lambda: LIC.drop_data_key("zatta") if LIC is not None else None)
+                                   drop=lambda: LIC.drop_data_key("zatta") if LIC is not None else None,
+                                   wkey=lambda: LIC.data_key("zatta-write") if LIC is not None and _view_flag("mkPush") else "",
+                                   wdrop=lambda: LIC.drop_data_key("zatta-write") if LIC is not None else None)
         SHARED.start()
+        if MARKET is not None:      # トラッカーで取った相場を、拡張の DB(身内の共有相場)にも送る。画面の設定 mkPush がオンで、書き込み用の合言葉をもらえたときだけ
+            MARKET.on_daily = lambda rows: SHARED.push(rows) if SHARED is not None and rows and _view_flag("mkPush") else None
     except Exception as e:
         print("[共有相場] 使えません:", e)
         SHARED = None

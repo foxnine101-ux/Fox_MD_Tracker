@@ -73,5 +73,49 @@ m2 = market_core.Market(os.path.join(d, "b.json"), clock=clock, sleep=lambda s: 
 m2._fetch = lambda p, text=False: []
 st = m2.crawl([1, 2, 3], on=False)
 check(not st["on"] and m2._crawler is None, "オフのときは取りにいかない")
+# 4) 拡張の DB と同じ形の日ごとの値(2026-11-29 に公式ページの「時間の宝石」で、単価 = price ÷ item_count が表の値と一致するのを確認)
+real = [{"log_date": "2026-11-29 13:58:59.000", "price": 11400000, "item_count": "20", "world": "Noatun"},
+        {"log_date": "2026-11-29 13:03:07.000", "price": "32000000", "item_count": "40", "world": "Breidablik"},
+        {"log_date": "2026-11-28 13:18:49.000", "price": 235410000, "item_count": "413", "world": "Noatun"},
+        {"log_date": "2026-11-28 13:18:13.000", "price": 28500000, "item_count": "50", "world": "Noatun"}]
+rows = market_core.Market.daily_rows("25865", real)
+check([(r["day"], r["cnt"], r["med"], r["min"], r["max"]) for r in rows] == [("2026-11-28", 2, 570000, 570000, 570000), ("2026-11-29", 2, 685000, 570000, 800000)],
+      "日ごとの値(偶数件は真ん中2つの平均) 実際 {}".format(rows))
+check(all(r["kind"] == "n" and r["make"] == 0 and r["refine"] == "" and r["id"] == 25865 for r in rows), "通常価格・絞り込みなしの形")
+check(market_core.Market.daily_rows("25865", real * 250)[0]["day"] == "2026-11-29", "1000件あるときは一番古い日を捨てる")
+got = []
+m3 = market_core.Market(os.path.join(d, "c.json"), clock=clock, sleep=lambda s: None)
+m3._fetch = lambda p, text=False: real
+m3.on_daily = got.append
+m3._run("25865", light=True)
+check(len(got) == 1 and len(got[0]) == 2, "取れたら日ごとの値を渡す")
+
+# 5) 身内の DB へ送る(通信は差しかえ): 合言葉が無ければ送らない・同じ件数は送り直さない・手元にも足す
+import zatta_core  # noqa: E402
+sh = zatta_core.Shared(os.path.join(d, "sh.json"))
+check(sh.push(rows) == -1, "合言葉が無ければ送らない")
+sent = []
+
+
+class _R(object):
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def read(self):
+        return b"{}"
+
+
+zatta_core.urllib.request.urlopen = lambda req, timeout=0, context=None: (sent.append((req.full_url, req.get_method(), req.data)), _R())[1]
+sh.wkey = lambda: "w" * 64
+recent = [dict(r, day=zatta_core._day_ago(1)) for r in rows[:1]]
+check(sh.push(recent) == 1 and sent[0][0].endswith("/daily") and sent[0][1] == "POST", "POST /daily で送る")
+import json as _json  # noqa: E402
+body = _json.loads(sent[0][2])
+check(set(body[0]) == {"id", "make", "refine", "card", "grade", "kind", "day", "cnt", "med", "min", "max"}, "送るのは品・日・件数・値段だけ {}".format(sorted(body[0])))
+check(sh.push(recent) == 0 and len(sent) == 1, "同じ件数は送り直さない")
+check(sh.s30().get("25865", [0, 0])[1] == 2, "送った値は手元の共有相場にも入る")
 print("失敗 {} 件".format(check.bad))
 sys.exit(1 if check.bad else 0)

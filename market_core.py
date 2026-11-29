@@ -53,6 +53,7 @@ class Market(object):
         self.rest_until = 0.0
         self.crawl_err = ""
         self._crawler = None
+        self.on_daily = None     # 取引の一覧を取れたとき、日ごとの値(拡張の DB と同じ形)を渡す先。md_tracker が身内の共有相場へ送る
         self.load()
 
     def load(self):
@@ -193,6 +194,39 @@ class Market(object):
         q = lambda f: ps[min(len(ps) - 1, int(f * (len(ps) - 1) + 0.5))]
         return {"n": len(ps), "med": q(0.5), "q1": q(0.25), "min": ps[0], "max": ps[-1], "days": days}
 
+    @staticmethod
+    def daily_rows(k, log):
+        """取引の一覧 → 拡張「RO相場自動記録」が身内の DB(zatta の price_daily)へ送るのと同じ形の、日ごとの値(通常価格 kind=n だけ)。
+        公式ページの「通常価格」の表 = 全ワールドの取引・単価 = price ÷ item_count(2026-11-29 に公式ページと突き合わせて確認)。
+        中央値は拡張と同じ(偶数件なら真ん中2つの平均を四捨五入)。一覧は新しい順に1000件で切れるので、1000件あれば一番古い日は捨てる(途中までしかない)。
+        精錬・カード・超越の絞り込みなし(空)・make_flag=0 だけ。Noatun価格(kind=a)は表示の丸め方が確かめられていないので送らない。"""
+        if not isinstance(log, list) or not str(k).isdigit():
+            return []
+        by = {}
+        for x in log:
+            if not isinstance(x, dict):
+                continue
+            d = str(x.get("log_date") or "")[:10]
+            if not re.match(r"^\d{4}-\d\d-\d\d$", d):
+                continue
+            try:
+                p = int(x.get("price") or 0) // max(1, int(x.get("item_count") or 1))
+            except (TypeError, ValueError):
+                continue
+            if p > 0:
+                by.setdefault(d, []).append(p)
+        days = sorted(by)
+        if len(log) >= 1000 and days:
+            days = days[1:]
+        out = []
+        for d in days:
+            a = sorted(by[d])
+            h = len(a) // 2
+            med = a[h] if len(a) % 2 else int((a[h - 1] + a[h]) / 2.0 + 0.5)
+            out.append({"id": int(k), "make": 0, "refine": "", "card": "", "grade": "", "kind": "n", "day": d,
+                        "cnt": len(a), "med": med, "min": a[0], "max": a[-1]})
+        return out
+
     def crawl_need(self, k):
         """少しずつ取りにいく必要があるか(新しい記録があれば取らない)。"""
         r = self.data.get(str(k))
@@ -299,6 +333,11 @@ class Market(object):
                         self.queue.insert(0, k)
             self.log("[相場] {} が取れませんでした: {}".format(k, err))
             rec = None
+        if rec is not None and self.on_daily:
+            try:
+                self.on_daily(self.daily_rows(k, log))
+            except Exception as e:
+                self.log("[相場] 日ごとの値を渡せませんでした: {}".format(e))
         with self.lock:
             if rec is not None:
                 self.data[k] = rec
