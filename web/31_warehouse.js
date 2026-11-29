@@ -20,7 +20,8 @@ function whPollStart() {      // 取りにいっている間は 20秒おきに�
   if (WH_POLL) return;
   WH_POLL = setInterval(() => {
     if (TAB !== "inv" || INVSUB !== "wh") { clearInterval(WH_POLL); WH_POLL = 0; return; }
-    if (WH && WH.crawl && (WH.crawl.on && WH.crawl.left)) whLoad(true);
+    if (!(WH && WH.crawl && WH.crawl.on)) { clearInterval(WH_POLL); WH_POLL = 0; return; }      // 取り終わった・止めた
+    whLoad(true);
   }, 20000);
 }
 
@@ -125,7 +126,7 @@ function renderWarehouse(chars) {
     <div class="panel" style="margin-bottom:10px;padding:10px 12px"><div style="font-size:15px;font-weight:bold;margin-bottom:4px">まとめられる品</div>${whMergeTable(groups)}</div>
     <div class="panel" style="padding:10px 12px"><div style="font-size:15px;font-weight:bold;margin-bottom:4px">安すぎる品</div>${whCrawlBar(rows)}${whCheapTable(rows)}</div>`;
   whBind();
-  if (WH.crawl && WH.crawl.on && WH.crawl.left) whPollStart();
+  if (WH.crawl && WH.crawl.on) whPollStart();
 }
 function whBind() {
   const v = $("#view");

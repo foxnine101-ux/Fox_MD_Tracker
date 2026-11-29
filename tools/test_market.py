@@ -46,6 +46,7 @@ m.data["500"] = {"t": NOW[0] - 10 * 86400, "s30": {"n": 3, "med": 9}, "trades": 
 
 
 def fake(path, text=False):
+    m._count()          # 本物の _fetch と同じく、つながる前に数える
     calls.append(path)
     if "item_id=666" in path and calls.count(path) == 1:
         raise urllib.error.HTTPError(path, 429, "Too Many Requests", None, None)
@@ -63,7 +64,17 @@ check(len([c for c in calls if "item_id=666" in c]) == 2, "429 のあと30分休
 check(m.data["100"]["s30"]["med"] == 110 and m.data["100"].get("ct"), "取れた品に30日の代表値と取りにいった時刻")
 check(m.data["666"]["s30"]["n"] == 0, "取引の無い品は n=0 で覚える(30日は取り直さない)")
 check(not m.crawl_need("666") and not m.crawl_need("100"), "取ったばかりの品は、もう取りにいかない")
-check(m.crawl_today() == 3, "今日取りにいった数 = 3 実際 {}".format(m.crawl_today()))
+check(m.crawl_today() == 4, "今日の公式への通信 = 4(失敗した1回も数える) 実際 {}".format(m.crawl_today()))
+check(not m.crawl_state()["on"] and m._crawler is None, "取り終わったらオフに戻る")
+m._run("100")      # 「相場」ボタンで取り直しても、数は減らない
+check(m.crawl_today() == 7, "「相場」ボタンの通信(一覧・概要・品のページ)も数える 実際 {}".format(m.crawl_today()))
+m2c = market_core.Market(os.path.join(d, "相場.json"), clock=clock, sleep=lambda s: None)
+check(m2c.crawl_today() == 7, "通信の回数は再起動しても残る")
+m.rest_until = NOW[0] + 600
+n0 = len(calls)
+m.ask(777)
+check(len(calls) == n0 and "777" not in m.busy, "休んでいる間は「相場」ボタンでも取りにいかない")
+m.rest_until = 0
 s30 = m.s30()
 check(s30["100"][1:] == [5, 110, 100, 90, 800000], "画面用の s30 実際 {}".format(s30.get("100")))
 check(os.path.exists(os.path.join(d, "相場.json")), "相場.json に保存")
@@ -116,6 +127,7 @@ import json as _json  # noqa: E402
 body = _json.loads(sent[0][2])
 check(set(body[0]) == {"id", "make", "refine", "card", "grade", "kind", "day", "cnt", "med", "min", "max"}, "送るのは品・日・件数・値段だけ {}".format(sorted(body[0])))
 check(sh.push(recent) == 0 and len(sent) == 1, "同じ件数は送り直さない")
+check(sh.push([dict(rows[0], day=zatta_core._day_ago(90))]) == 0 and len(sent) == 1, "60日より古い日は送らない(DB にはねられる)")
 check(sh.s30().get("25865", [0, 0])[1] == 2, "送った値は手元の共有相場にも入る")
 print("失敗 {} 件".format(check.bad))
 sys.exit(1 if check.bad else 0)

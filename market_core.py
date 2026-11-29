@@ -54,6 +54,8 @@ class Market(object):
         self.crawl_err = ""
         self._crawler = None
         self.on_daily = None     # 取引の一覧を取れたとき、日ごとの値(拡張の DB と同じ形)を渡す先。md_tracker が身内の共有相場へ送る
+        self.count_path = os.path.splitext(path)[0] + "_取得回数.json"     # 公式への通信の回数(日本時間の日ごと)。成功・失敗・「相場」ボタンも全部数える
+        self.counts = {"day": "", "n": 0}
         self.load()
 
     def load(self):
@@ -64,6 +66,13 @@ class Market(object):
                 self.data = d
         except (OSError, ValueError):
             self.data = {}
+        try:
+            with open(self.count_path, "r", encoding="utf-8") as f:
+                c = json.load(f)
+            if isinstance(c, dict) and isinstance(c.get("n"), int):
+                self.counts = {"day": str(c.get("day") or ""), "n": c["n"]}
+        except (OSError, ValueError):
+            pass
 
     def save(self):
         if not self.dirty:
@@ -87,11 +96,11 @@ class Market(object):
             return {"id": k, "busy": k in self.busy, "rec": r, "age": int(self._clock() - r["t"]) if r and r.get("t") else None}
 
     def ask(self, iid, force=False):
-        """取りにいく(裏のスレッドで)。新しければ何もしない。すでに取りにいっていれば何もしない。"""
+        """取りにいく(裏のスレッドで)。新しければ何もしない。すでに取りにいっていれば何もしない。公式が混んでいて休んでいる間も取りにいかない。"""
         k = str(int(iid))
         with self.lock:
             r = self.data.get(k)
-            if k in self.busy:
+            if k in self.busy or self._clock() < self.rest_until:
                 return
             if r and r.get("t") and not r.get("err") and (r.get("name") or r.get("pg")) and self._clock() - r["t"] < FRESH and not force:      # 名前が無く、品のページも見ていない古い記録は、名前のために取り直す
                 return
@@ -107,6 +116,7 @@ class Market(object):
             if wait > 0:
                 self._sleep(wait)
             self._last = self._clock()
+            self._count()
         req = urllib.request.Request(BASE + path, headers={"User-Agent": UA, "Accept-Language": "ja", "Accept": "text/html" if text else "application/json"})
         opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=netutil.CTX))      # クッキーは送らない
         with opener.open(req, timeout=TIMEOUT) as r:
@@ -237,10 +247,27 @@ class Market(object):
             return age > FRESH
         return age > (CRAWL_FRESH_NONE if not (r["s30"] or {}).get("n") else CRAWL_FRESH)
 
-    def crawl_today(self):
+    def _count(self):
+        """公式への通信を1回数える(つながる前に数えるので、失敗した通信も入る)。"""
         day = self._jst_day(self._clock())
         with self.lock:
-            return sum(1 for r in self.data.values() if isinstance(r, dict) and r.get("ct") and self._jst_day(r["ct"]) == day)
+            if self.counts["day"] != day:
+                self.counts = {"day": day, "n": 0}
+            self.counts["n"] += 1
+            c = dict(self.counts)
+        try:
+            tmp = self.count_path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(c, f)
+            os.replace(tmp, self.count_path)
+        except OSError:
+            pass
+
+    def crawl_today(self):
+        """今日(日本時間)の公式への通信の回数。少しずつ取りにいくのは、これが CRAWL_DAY_MAX に届いたら止まる。"""
+        day = self._jst_day(self._clock())
+        with self.lock:
+            return self.counts["n"] if self.counts["day"] == day else 0
 
     def crawl(self, ids, on=True):
         """倉庫整理の画面から: 取りにいく品の一覧を置きかえる(必要なものだけ・並びはそのまま)。on=False で止める。"""
@@ -253,7 +280,7 @@ class Market(object):
                     seen.add(k)
                     q.append(k)
             self.queue = q[:2000] if self.crawl_on else []
-            start = self.crawl_on and self.queue and not (self._crawler and self._crawler.is_alive())
+            start = self.crawl_on and self.queue and self._crawler is None       # 動いているスレッドは、終わるときに lock の中で None に戻す
             if start:
                 self._crawler = threading.Thread(target=self._crawl_loop, name="market-crawl", daemon=True)
         st = self.crawl_state()                  # 取りにいき始める前の残り
@@ -272,21 +299,23 @@ class Market(object):
         while True:
             with self.lock:
                 if not self.crawl_on or not self.queue:
+                    self.crawl_on = False if not self.queue else self.crawl_on      # 取り終わったらオフに戻す(画面のボタンも戻る)
+                    self._crawler = None
                     return
             if self._clock() < self.rest_until or self.crawl_today() >= CRAWL_DAY_MAX:
                 self._sleep(30)
                 continue
             with self.lock:
-                k = self.queue.pop(0) if self.queue else None
-                busy = k in self.busy if k else True
-                if k and not busy:
+                k = self.queue.pop(0)
+                busy = k in self.busy
+                if busy:
+                    self.queue.append(k)       # 「相場」ボタンで取りにいっている最中 → 後回し
+                else:
                     self.busy[k] = True
-            if not k or busy:
+            if busy:
+                self._sleep(5)
                 continue
             self._run(k, light=True)
-            with self.lock:
-                if not self.crawl_on:
-                    return
             self._sleep(CRAWL_GAP)
 
     def _page_name(self, k):
