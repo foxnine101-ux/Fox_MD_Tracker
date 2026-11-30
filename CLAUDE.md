@@ -7,12 +7,12 @@
 
 ## 開発の進め方
 - **正は GitHub の main**。作業の最初に `git pull --rebase origin main`、区切りごとに push。別のセッション(フォーク)が先に進んでいることがある。`md_tracker.py` の `VERSION` もいま何版か読み直す
-- **作業の最初に動作ログを見る(利用者の決めたルール)**: 依頼が別の内容でも、まず本番フォルダ(Resi では `C:\GoogleDrive\Claude\Fox_MD_Tracker_Master`。Yuel で動いているものが Google Drive で同期されてくる)の `動作ログ.txt` の末尾と、ID が絡む行(`マップ=`・MD 名・「不明」や `ID数字` のまま出ている名前・エラー)を確かめ、マップ ID・モンスター ID・名前の対応が台帳(`map_ledger`・`mob_ids.json` など)と食い違っていないか見てから答える。見つけたものは回答の最後に短く報告し、直せるものは直す
+- **作業の最初に動作ログを見る(利用者の決めたルール)**: 依頼が別の内容でも、まず本番フォルダ(**2026-11-30 から Yuel の `F:\Claude_Data\Fox_MD_Tracker_Master`(Google Drive の外)**。Resi からは見えないので、Yuel につないで読む)の `動作ログ.txt` の末尾と、ID が絡む行(`マップ=`・MD 名・「不明」や `ID数字` のまま出ている名前・エラー)を確かめ、マップ ID・モンスター ID・名前の対応が台帳(`map_ledger`・`mob_ids.json` など)と食い違っていないか見てから答える。見つけたものは回答の最後に短く報告し、直せるものは直す
 - コミットは `git -c user.name=Claude -c user.email=noreply@anthropic.com commit`(既定のメールだと GitHub が push を拒否)。メッセージは日本語
 - 公開: `PYTHONIOENCODING=utf-8 python tools/release.py <版> "<日本語メッセージ>" --notes <公開メモ>`(検査 → VERSION → release_notes.md → コミット → push → Actions 成功まで待つ。`--dry-run` で検査だけ)。**公開メモは先頭が見出し行(「・…（v2.xx.x）」)、続きが「  - …」の箇条書き。メモのファイルはリポジトリの外(scratchpad)に置く**(`git add -A` で入る)。メッセージに絵文字を入れない(cp932 で落ちる)。細かい公開を重ねない(利用者の希望)。リリース前に critic に diff を見せる。場所探しは scout
 - 画面のテスト: `python tools/ui_test_server.py`(ポート 18788・保存は一時フォルダ・起動時に `web/*.js` を写すので JS を直したら起動し直す)。本物のデータは `--data <フォルダ>` で読むだけ、計算機の中身は `--ratorio <フォルダ>`。確認は新しいタブで。自動更新の確認は `tools/redraw_check.js`(`{kept:true, redrawn:true}` が正常)
 - 検査: `python -m pyflakes *.py`、`web/*.js` を1つずつ `node --check`(`release.py` がやる)。**属性やメソッドを足すときは同名が無いか grep**(`self.kinds` が `kinds()` を上書きして `/api/data` が落ちた)。公開前は本物のデータで `/api/data` が 200 で返ることを確認
-- **フォルダの役割**(パスは Resi の書き方。Yuel では `C:\GoogleDrive\Claude` を `F:\GoogleDrive\Claude` に読みかえる): 本番 = `C:\GoogleDrive\Claude\Fox_MD_Tracker_Master`(利用者が Yuel で実際に使っている exe とデータ。2026-11-28 の動作ログで exe が `F:\GoogleDrive\Claude\Fox_MD_Tracker_Master` から v2.58.99 で起動しているのを確認。**読むだけ**・`設定.json` は送信キーがあるので開かない) / 開発の作業フォルダ = `C:\GoogleDrive\Claude\Fox_MD_Tracker`(コードを直して試す側。GitHub のクローン)。クラウドのセッションでは GitHub から取ったクローンで作業することもある
+- **フォルダの役割**(パスは Resi の書き方。Yuel では `C:\GoogleDrive\Claude` を `F:\GoogleDrive\Claude` に読みかえる): 本番 = Yuel の `F:\Claude_Data\Fox_MD_Tracker_Master`(利用者が実際に使っている exe とデータ。**2026-11-30 に Google Drive の中から引っ越した**: Drive の中だと記録の保存のたびに Drive が上げ直し、戦闘中のゲームが遅れる疑いがあったため。デスクトップのショートカットとスタートアップの `Fox_MD_Tracker.vbs` がここを指す。Drive 側の元は `Fox_MD_Tracker_Master_旧(2026-11-30)`、11/28 で止まっていた古い写しは `F:\Claude_Data\Fox_MD_Tracker_Master_旧(11-28)`。**読むだけ**・`設定.json` は送信キーがあるので開かない) / 開発の作業フォルダ = `C:\GoogleDrive\Claude\Fox_MD_Tracker`(コードを直して試す側。GitHub のクローン)。クラウドのセッションでは GitHub から取ったクローンで作業することもある
 - 開発用のデータのコピー: `C:\GoogleDrive\Claude\Fox_dev_data\Fox_MD_Tracker\`(2026-11-28 に存在を確認。環境変数 `FOX_MD_HOME` で `DATA_HOME` を差しかえる。`tools/run_dev.bat`)。昔の場所(`C:\Users\fuso1\Desktop\Fox_MD_Tracker`・`F:\Claude\…`・`C:\Users\izuna\work\…`)はもう使わない
 - 公開の落とし穴: 作業ツリー(worktree)は古い写しから始まる → 最初に pull。`release.py` は作業ツリーでは使えない(手で `git fetch && git rebase origin/main && git push origin HEAD:main` → `gh run watch`)。`release.py` は `git add -A` なので、鍵・`api.txt`・データを置かない
 - 新しく通信を足すときは `context=netutil.CTX` を付ける(証明書エラー対策)
@@ -58,7 +58,7 @@
 - **持ち物・倉庫の「装備ではない品」**(RO Storage Manager と同じ読み方。**実機で未確認 = 動作ログの `[倉庫] 一覧の始まり`/`倉庫「…」を記録` で確かめる**): `0B08`[op2][長さ2=5][種類1](0=持ち物・2=倉庫・3=ギルド・4=W倉庫)→ `0B09`[op2][長さ2][種類1]+34バイト×n(番号u16・アイテムu32・種類1・**個数u16@7**)→ 装備は `0B39` → `0B0B` 終わり。倉庫の名前は `0995/0996/0975/0976`[op2][長さ2][名前24 cp932] が先に届く(`packet_lengths.json` に可変で足した)。0B3D/0B62/0B64(露店・露店検索)も可変で足した(RO Storage Manager の実測)。`char_core._list_items/_list_equip/_list_commit` が、持ち物は `ch["items"]`、倉庫は `stores[アカウント(分からなければキャラ名)]["種類|名前"]` に書く(届くたびに置きかえ)。**衣装倉庫**は W倉庫と同じ種類4・名前なしで、品は空・衣装だけの小さな一覧が続けて届く → 「衣装倉庫」の枠に10秒以内の分を足し合わせる(`_cos`。空の一覧では書かない)。個数の増減は `0B41`(`_item_add`)と `07FA`(`_item_sub`)だけ。使った・売った分は次の一覧で直る。`/api/inv`(タブを開いたときだけ読む。`inv_t` が変わったら読み直す)
 - **ゼニー**: ゲーム中は 00B1(変数20・u32)/0ACB(i64)、ログイン時は届かず **0B72 から**取る
 - サーバーごとにキャラ選択サーバーの IP が違う(18.182.57.201 通常・.231 露店・.129 別ワールド)。同じキャラ名が別サーバーにいることがある。文字コードは cp932。名前の「#番号」は `shown_name` で外す
-- リプレイ(`Replay/*.rrf`)は `gp.read_rrf_packets`。2026-10 の新しいものは暗号の鍵が変わって読めない。アイテム名は通信に無い(番号だけ)
+- リプレイ(`Replay/*.rrf`)は `gp.read_rrf_packets`。暗号の鍵はクライアントの版で変わる → `gp.RRF_KEYS` に候補を並べ、通信番号と長さが一番合う鍵を自動で選ぶ(2026-11-30 の鍵を足した。また読めなくなったら、00B0 の変数と 09FD の長さ・名前から求め直す)。アイテム名は通信に無い(番号だけ)
 - 自分のポートは使い回される → 接続の SYN を見たら古い scanner・`core.forget_conn`・`_synced` を捨てる
 
 ## 装備・外し忘れ・ゼニー(char_core / md_core / 画面)

@@ -270,9 +270,10 @@ def _alive(pid):
 # ---------------------------------------------------------------
 def save_state(core):
     tmp = STATE_FILE + ".tmp"
+    text = json.dumps(core.snapshot(), ensure_ascii=False)
     with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(core.snapshot(), f, ensure_ascii=False)
-    os.replace(tmp, STATE_FILE)
+        f.write(text)
+    _replace(tmp, STATE_FILE)
     save_accounts(core)
 
 
@@ -326,10 +327,17 @@ def load_accounts(core):
         pass
 
 
+_ACC_LAST = [None]
+
+
 def save_accounts(core):
+    text = json.dumps(sorted(core.account_aids))
+    if text == _ACC_LAST[0]:            # 変わっていなければ書かない(Google Drive の同期を増やさない)
+        return
     try:
         with open(ACCOUNTS_FILE, "w", encoding="utf-8") as f:
-            json.dump(sorted(core.account_aids), f)
+            f.write(text)
+        _ACC_LAST[0] = text
     except Exception:
         pass
 
@@ -1463,9 +1471,22 @@ OFFICIAL = None  # ro_official.Official (公式サイトから集めたモンス
 
 def _write_json(path, obj, indent=None):
     tmp = path + ".tmp"
+    text = json.dumps(obj, ensure_ascii=False, indent=indent)      # 先に文字にしてから1回で書く(json.dump は細かく何千回も書くので遅い)
     with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(obj, f, ensure_ascii=False, indent=indent)
-    os.replace(tmp, path)
+        f.write(text)
+    _replace(tmp, path)
+
+
+def _replace(tmp, path):
+    """一時ファイルを本物に置きかえる。Google Drive などが一瞬ファイルをつかんでいて断られたら、少し待って2回まで試し直す"""
+    for i in range(3):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            if i == 2:
+                raise
+            time.sleep(0.2 * (i + 1))
 
 
 def save_dmg():
@@ -1575,12 +1596,15 @@ def records_apply(core, remote, mode, dmg=False):
 
 
 def save_chars():
+    """キャラの記録を書く。書けたら True"""
     if CHARS is None:
-        return
+        return True
     try:
         _write_json(CHAR_STATE_FILE, CHARS.snapshot())
+        return True
     except Exception as e:
         print("[キャラ] 保存に失敗:", e)
+        return False
 
 
 def prune_equip_history():
@@ -2352,6 +2376,8 @@ def fail(msg):
 
 
 _EQ_WATCH, _EQ_LOGGED = {}, set()
+STATE_SAVE_SEC = 5      # MD の記録(md_state.json)を書く間隔の下限(秒)
+CHARS_SAVE_SEC = 20     # キャラの記録(char_state.json・1.7MB ほど)を書く間隔の下限(秒)。終了のときは必ず書く
 
 
 def run_loop(core, lock, cfg, stop):
@@ -2359,6 +2385,7 @@ def run_loop(core, lock, cfg, stop):
     dirty_since = None
     last_stat = time.time()
     last_dmg_save = 0
+    last_state_save = last_chars_save = 0
     last_link = 0
     last_prune = time.time() - 86400 + 180      # 起動の3分後に1回、そのあとは1日おき(起動の途中・複数起動のときに書かないように)
     while not stop.wait(1):
@@ -2420,13 +2447,21 @@ def run_loop(core, lock, cfg, stop):
                     "{}: {}回・{:,}".format(k, v[0], v[1]) for k, v in sorted(core.exp_stats.items())))
         with lock:
             core.tick()
-            if core.changed:
-                core.changed = False
-                save_state(core)
+            # 保存は間をあける(戦闘中は毎秒書き直していて、Google Drive の同期でゲームの回線が混んでいた)。
+            # 書けなかったとき(Google Drive がファイルをつかんでいる等)は印を残して次に書き直す。ここで止まると以後なにも保存されない
+            if core.changed and time.time() - last_state_save >= STATE_SAVE_SEC:
+                last_state_save = time.time()
+                try:
+                    save_state(core)
+                    core.changed = False
+                except Exception as e:
+                    print("[保存] MD の記録を書けませんでした(あとで書き直します):", repr(e))
                 dirty_since = dirty_since or time.time()
-            if CHARS is not None and CHARS.changed:
+            if CHARS is not None and CHARS.changed and time.time() - last_chars_save >= CHARS_SAVE_SEC:
+                last_chars_save = time.time()
                 CHARS.changed = False
-                save_chars()
+                if not save_chars():
+                    CHARS.changed = True
             if SERVERS.changed:
                 SERVERS.changed = False
                 save_servers()

@@ -123,6 +123,7 @@ STAT_NAMES = {
     13: "STR", 14: "AGI", 15: "VIT", 16: "INT", 17: "DEX", 18: "LUK",
     219: "POW", 220: "STA", 221: "WIS", 222: "SPL", 223: "CON", 224: "CRT",
 }
+VOLATILE_DERIVED = {"HP", "SP", "AP"}   # 戦闘中ずっと変わる値。保存のきっかけにしない(毎秒 1.7MB を書き直して Google Drive が混んでいた)
 DERIVED_NAMES = {
     5: "HP", 6: "MaxHP", 7: "SP", 8: "MaxSP",
     41: "ATK", 42: "ATK2", 43: "MATKmin", 44: "MATKmax",
@@ -966,8 +967,10 @@ class CharCore(object):
             key = DERIVED_NAMES.get(vid)
             if key:
                 ch = self._ch()
-                ch["derived"][key] = val
-                self.changed = True
+                if ch["derived"].get(key) != val:
+                    ch["derived"][key] = val
+                    if key not in VOLATILE_DERIVED:        # いまの HP/SP/AP は回復剤・スキルのたびに変わる → これだけでは保存しない(次のほかの変化と一緒に保存)
+                        self.changed = True
 
         elif op == 0x00BD and len(pkt) >= 44:
             ch = self._ch()
