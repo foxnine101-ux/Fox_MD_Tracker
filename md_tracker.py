@@ -2380,6 +2380,18 @@ STATE_SAVE_SEC = 5      # MD の記録(md_state.json)を書く間隔の下限(�
 CHARS_SAVE_SEC = 20     # キャラの記録(char_state.json・1.7MB ほど)を書く間隔の下限(秒)。終了のときは必ず書く
 
 
+_LOOP_ERR = [0.0, 0]
+
+
+def _loop_err(e):
+    """run_loop の1回分で起きたエラーを動作ログに残す(同じことがくり返すときは60秒に1回まで)。止まらずに次の1秒へ進む"""
+    _LOOP_ERR[1] += 1
+    if time.time() - _LOOP_ERR[0] >= 60:
+        _LOOP_ERR[0] = time.time()
+        import traceback
+        print("[見張り] エラーが起きましたが、止まらずに続けます({}回目): {}\n{}".format(_LOOP_ERR[1], repr(e), traceback.format_exc()))
+
+
 def run_loop(core, lock, cfg, stop):
     last_up = 0
     dirty_since = None
@@ -2389,99 +2401,102 @@ def run_loop(core, lock, cfg, stop):
     last_link = 0
     last_prune = time.time() - 86400 + 180      # 起動の3分後に1回、そのあとは1日おき(起動の途中・複数起動のときに書かないように)
     while not stop.wait(1):
-        if time.time() - last_prune > 86400:
-            last_prune = time.time()
-            with lock:
-                prune_equip_history()
-        if DMG is not None and DMG.changed and time.time() - last_dmg_save > 30:
-            with lock:
-                DMG.changed = False
-                save_dmg()
-            last_dmg_save = time.time()
-        if DMG is not None and time.time() - last_link > 60:
-            last_link = time.time()
-            with lock:
+        try:
+            if time.time() - last_prune > 86400:
+                last_prune = time.time()
+                with lock:
+                    prune_equip_history()
+            if DMG is not None and DMG.changed and time.time() - last_dmg_save > 30:
+                with lock:
+                    DMG.changed = False
+                    save_dmg()
+                last_dmg_save = time.time()
+            if DMG is not None and time.time() - last_link > 60:
+                last_link = time.time()
+                with lock:
+                    try:
+                        if DMG.apply_auto():
+                            DMG.changed = True
+                    except Exception as e:
+                        print("[被ダメ] 名前の自動の紐付けでエラー:", e)
+            if CHARS is not None:
+                # ログインして12秒たっても装備の一覧(0B39)が届いていない接続を、マップの名前つきで動作ログに残す(「イズルードだと取れない」などの原因調べ用)
+                with lock:
+                    for key, c in list(core.conn.items()):
+                        n = c.get("name")
+                        if not n:
+                            continue
+                        k = (key, n)
+                        t0 = _EQ_WATCH.setdefault(k, time.time())
+                        if k not in _EQ_LOGGED and time.time() - t0 > 12:
+                            _EQ_LOGGED.add(k)
+                            if key not in CHARS._synced:
+                                ch_ = CHARS.chars.get(n)
+                                if ch_ is not None and not ch_.get("eq_stale"):
+                                    ch_["eq_stale"] = True       # 一覧が届かないまま遊んでいる間は、前の記録を「古い記録」として扱う(持ったまま判定を当てにしない)
+                                    CHARS.changed = True
+                                sc_ = SNIFFER.scanners.get(key) if SNIFFER is not None else None
+                                print("[装備] ログインして12秒たっても装備の一覧が届いていません: {} マップ={} / この接続: {}".format(n, c.get("map") or "不明", sc_.dg_text() if sc_ is not None else "通信の記録なし"))
+                            else:
+                                sc_ = SNIFFER.scanners.get(key) if SNIFFER is not None else None
+                                odd = sc_ is not None and (sc_.dg["lose"] or sc_.dg["gap"] or "0B08/0" not in sc_.dg["list"])      # 届いたが、始まり(0B08)が抜けた・途中で見失った
+                                print("[装備] 装備の一覧を受け取っています: {} マップ={}{}".format(n, c.get("map") or "不明", " / この接続: " + sc_.dg_text() if odd else ""))
+            sn = SNIFFER
+            if sn is not None and not sn.widened and not STATS["segments"] and time.time() - sn.t0 > 75 and not cfg.get("ネットワーク名"):
                 try:
-                    if DMG.apply_auto():
-                        DMG.changed = True
+                    sn.widen()
                 except Exception as e:
-                    print("[被ダメ] 名前の自動の紐付けでエラー:", e)
-        if CHARS is not None:
-            # ログインして12秒たっても装備の一覧(0B39)が届いていない接続を、マップの名前つきで動作ログに残す(「イズルードだと取れない」などの原因調べ用)
+                    print("[通信] 回線を広げられませんでした:", e)
+            if time.time() - last_stat > 60:
+                last_stat = time.time()
+                ops = ", ".join("{:04X}×{}".format(k, v) for k, v in sorted(STATS["ops"].items()))
+                print("[状況] 届いたかたまり {} / 接続 {} / 大事な通信: {} / キャラ {} / エラー {}".format(
+                    STATS["segments"], len(STATS["conns"]), ops or "なし", ", ".join(core.chars) or "なし", STATS["errors"]))
+                if time.time() - _OP_HOUR[0] >= 3600:
+                    _OP_HOUR[0] = time.time()
+                    log_op_census()
+                if core.exp_stats:
+                    print("[状況] 経験値の通信(varID/種類: 回数・最大): " + ", ".join(
+                        "{}: {}回・{:,}".format(k, v[0], v[1]) for k, v in sorted(core.exp_stats.items())))
             with lock:
-                for key, c in list(core.conn.items()):
-                    n = c.get("name")
-                    if not n:
-                        continue
-                    k = (key, n)
-                    t0 = _EQ_WATCH.setdefault(k, time.time())
-                    if k not in _EQ_LOGGED and time.time() - t0 > 12:
-                        _EQ_LOGGED.add(k)
-                        if key not in CHARS._synced:
-                            ch_ = CHARS.chars.get(n)
-                            if ch_ is not None and not ch_.get("eq_stale"):
-                                ch_["eq_stale"] = True       # 一覧が届かないまま遊んでいる間は、前の記録を「古い記録」として扱う(持ったまま判定を当てにしない)
-                                CHARS.changed = True
-                            sc_ = SNIFFER.scanners.get(key) if SNIFFER is not None else None
-                            print("[装備] ログインして12秒たっても装備の一覧が届いていません: {} マップ={} / この接続: {}".format(n, c.get("map") or "不明", sc_.dg_text() if sc_ is not None else "通信の記録なし"))
-                        else:
-                            sc_ = SNIFFER.scanners.get(key) if SNIFFER is not None else None
-                            odd = sc_ is not None and (sc_.dg["lose"] or sc_.dg["gap"] or "0B08/0" not in sc_.dg["list"])      # 届いたが、始まり(0B08)が抜けた・途中で見失った
-                            print("[装備] 装備の一覧を受け取っています: {} マップ={}{}".format(n, c.get("map") or "不明", " / この接続: " + sc_.dg_text() if odd else ""))
-        sn = SNIFFER
-        if sn is not None and not sn.widened and not STATS["segments"] and time.time() - sn.t0 > 75 and not cfg.get("ネットワーク名"):
-            try:
-                sn.widen()
-            except Exception as e:
-                print("[通信] 回線を広げられませんでした:", e)
-        if time.time() - last_stat > 60:
-            last_stat = time.time()
-            ops = ", ".join("{:04X}×{}".format(k, v) for k, v in sorted(STATS["ops"].items()))
-            print("[状況] 届いたかたまり {} / 接続 {} / 大事な通信: {} / キャラ {} / エラー {}".format(
-                STATS["segments"], len(STATS["conns"]), ops or "なし", ", ".join(core.chars) or "なし", STATS["errors"]))
-            if time.time() - _OP_HOUR[0] >= 3600:
-                _OP_HOUR[0] = time.time()
-                log_op_census()
-            if core.exp_stats:
-                print("[状況] 経験値の通信(varID/種類: 回数・最大): " + ", ".join(
-                    "{}: {}回・{:,}".format(k, v[0], v[1]) for k, v in sorted(core.exp_stats.items())))
-        with lock:
-            core.tick()
-            # 保存は間をあける(戦闘中は毎秒書き直していて、Google Drive の同期でゲームの回線が混んでいた)。
-            # 書けなかったとき(Google Drive がファイルをつかんでいる等)は印を残して次に書き直す。ここで止まると以後なにも保存されない
-            if core.changed and time.time() - last_state_save >= STATE_SAVE_SEC:
-                last_state_save = time.time()
+                core.tick()
+                # 保存は間をあける(戦闘中は毎秒書き直していて、Google Drive の同期でゲームの回線が混んでいた)。
+                # 書けなかったとき(Google Drive がファイルをつかんでいる等)は印を残して次に書き直す。ここで止まると以後なにも保存されない
+                if core.changed and time.time() - last_state_save >= STATE_SAVE_SEC:
+                    last_state_save = time.time()
+                    try:
+                        save_state(core)
+                        core.changed = False
+                    except Exception as e:
+                        print("[保存] MD の記録を書けませんでした(あとで書き直します):", repr(e))
+                    dirty_since = dirty_since or time.time()
+                if CHARS is not None and CHARS.changed and time.time() - last_chars_save >= CHARS_SAVE_SEC:
+                    last_chars_save = time.time()
+                    CHARS.changed = False
+                    if not save_chars():
+                        CHARS.changed = True
+                if SERVERS.changed:
+                    SERVERS.changed = False
+                    save_servers()
+            if LEDGER is not None:
                 try:
-                    save_state(core)
-                    core.changed = False
+                    LEDGER.tick()                         # 前後の品が出そろった取引をまとめる・20秒に1回まで保存
                 except Exception as e:
-                    print("[保存] MD の記録を書けませんでした(あとで書き直します):", repr(e))
-                dirty_since = dirty_since or time.time()
-            if CHARS is not None and CHARS.changed and time.time() - last_chars_save >= CHARS_SAVE_SEC:
-                last_chars_save = time.time()
-                CHARS.changed = False
-                if not save_chars():
-                    CHARS.changed = True
-            if SERVERS.changed:
-                SERVERS.changed = False
-                save_servers()
-        if LEDGER is not None:
-            try:
-                LEDGER.tick()                         # 前後の品が出そろった取引をまとめる・20秒に1回まで保存
-            except Exception as e:
-                print("[家計簿] まとめられませんでした:", repr(e))
-        # 変化があったら少しまとめてから送る(ログイン直後の連続更新を1回に)
-        if dirty_since and time.time() - dirty_since > 8 and time.time() - last_up > 15:
-            with lock:
-                payload = build_payload(core)
-            r = upload(cfg, payload)
-            if r is not False:
-                dirty_since = None
-                last_up = time.time()
-                if r:
-                    print(time.strftime("%H:%M"), "ウェブ更新 ({}キャラ)".format(len(payload["chars"])))
-            else:
-                last_up = time.time()  # 失敗したら15秒おいて再挑戦
+                    print("[家計簿] まとめられませんでした:", repr(e))
+            # 変化があったら少しまとめてから送る(ログイン直後の連続更新を1回に)
+            if dirty_since and time.time() - dirty_since > 8 and time.time() - last_up > 15:
+                with lock:
+                    payload = build_payload(core)
+                r = upload(cfg, payload)
+                if r is not False:
+                    dirty_since = None
+                    last_up = time.time()
+                    if r:
+                        print(time.strftime("%H:%M"), "ウェブ更新 ({}キャラ)".format(len(payload["chars"])))
+                else:
+                    last_up = time.time()  # 失敗したら15秒おいて再挑戦
+        except Exception as e:      # 1回のエラーでこの見張り役(保存・画面への送信)が止まると、以後なにも保存されなくなる → 書き残して続ける
+            _loop_err(e)
 
 
 if __name__ == "__main__":
