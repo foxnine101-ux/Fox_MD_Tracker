@@ -909,6 +909,40 @@ def replay_dump(path, cache):
 #  ※リプレイにはギルドチャットやギルメンの接続通知は入らない(画面の再現に要る分だけ)
 # ===============================================================
 RRF_K0, RRF_KD = 0x00CA9000, 0x00E4A240
+# 鍵の候補(新しい順に足す)。2026-11-30 のリプレイは (0x39EB8800, 0x0264C220) で読めた
+# (00B0 の変数・09FD の長さと名前「Sユンケア」「プロセラ」で突き合わせて求めた)。鍵はクライアントの版で変わるらしい
+RRF_KEYS = [(0x39EB8800, 0x0264C220), (RRF_K0, RRF_KD)]
+
+
+def _rrf_dec(raw, k0, kd):
+    out = bytearray(raw)
+    for i in range(0, len(raw) - 3, 4):   # 4バイトずつXOR。端数は暗号化されていない
+        k = (k0 + (i // 4) * kd) & 0xFFFFFFFF
+        v = int.from_bytes(raw[i:i + 4], "little") ^ k
+        out[i:i + 4] = v.to_bytes(4, "little")
+    return bytes(out)
+
+
+def _rrf_pick_key(raws):
+    """先頭のパケットを各鍵で読んでみて、知っている通信番号(と可変長なら長さ)が一番合う鍵を選ぶ"""
+    try:
+        lens = load_lengths()
+    except Exception:
+        lens = {}
+    best = None
+    for k0, kd in RRF_KEYS:
+        ok = 0
+        for raw in raws[:200]:
+            if len(raw) < 4:
+                continue
+            x = _rrf_dec(raw, k0, kd)
+            op, ln = struct.unpack_from("<HH", x, 0)
+            want = lens.get(op)
+            if want is not None and (want == len(raw) or (want == -1 and ln == len(raw))):
+                ok += 1
+        if best is None or ok > best[0]:
+            best = (ok, k0, kd)
+    return best[1], best[2]
 
 
 def read_rrf_packets(path):
@@ -929,18 +963,16 @@ def read_rrf_packets(path):
     if start is None:
         raise ValueError("パケットの場所が見つかりません")
     o = start
+    recs = []
     while o + 10 <= len(d):
         _a, t, ln = struct.unpack_from("<IIH", d, o)
         if o + 10 + ln > len(d):
             break
-        raw = d[o + 10:o + 10 + ln]
-        out = bytearray(raw)
-        for i in range(0, ln - 3, 4):   # 4バイトずつXOR。端数は暗号化されていない
-            k = (RRF_K0 + (i // 4) * RRF_KD) & 0xFFFFFFFF
-            v = int.from_bytes(raw[i:i + 4], "little") ^ k
-            out[i:i + 4] = v.to_bytes(4, "little")
-        yield t, bytes(out)
+        recs.append((t, d[o + 10:o + 10 + ln]))
         o += 10 + ln
+    k0, kd = _rrf_pick_key([r for _t, r in recs])
+    for t, raw in recs:
+        yield t, _rrf_dec(raw, k0, kd)
 
 
 def replay_rrf(path, cache=None):
