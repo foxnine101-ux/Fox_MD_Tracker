@@ -48,7 +48,7 @@ try:
 except Exception:
     char_core = None
 
-VERSION = "2.58.102"
+VERSION = "2.58.103"
 try:
     from edition import DEV   # 開発版かどうか(ビルドで書きかわる)
 except Exception:
@@ -1595,6 +1595,16 @@ def records_apply(core, remote, mode, dmg=False):
     return {"changed": True}
 
 
+def save_all(core, lock):
+    """終了のときの保存。MD・被ダメ・キャラを1つずつ書く(1つ失敗しても残りは書く。保存は間をあけているので、終了時が最後の頼り)"""
+    for nm, fn in (("MD の記録", lambda: save_state(core)), ("被ダメ", save_dmg), ("キャラ", save_chars)):
+        try:
+            with lock:
+                fn()
+        except Exception as e:
+            print("[保存] 終了時に{}を書けませんでした: {!r}".format(nm, e))
+
+
 def save_chars():
     """キャラの記録を書く。書けたら True"""
     if CHARS is None:
@@ -2327,10 +2337,7 @@ def main():
                     except Exception:
                         pass
                     th.join(5)
-                    with lock:
-                        save_state(core)
-                        save_dmg()
-                        save_chars()
+                    save_all(core, lock)
                     return
                 TRAY.open_main = lambda: open_browser()
                 print("[窓] 専用の窓を開けなかったので、ブラウザで開きます" if auto_open else "[窓] 専用の窓を開けませんでした。右下のアイコンから画面を開けます")
@@ -2346,15 +2353,15 @@ def main():
                 TRAY.run()                 # 「終了」が押されるまでここで待つ
             stop.set()
             th.join(5)
-            with lock:
-                save_state(core)
-                save_dmg()
-                save_chars()
+            save_all(core, lock)
             return
     print("(このウィンドウは最小化でOK。閉じると止まります)")
     if local_only:
         open_browser()
-    run_loop(core, lock, cfg, stop)
+    try:
+        run_loop(core, lock, cfg, stop)
+    finally:
+        save_all(core, lock)
 
 
 def open_browser():
@@ -2397,7 +2404,7 @@ def run_loop(core, lock, cfg, stop):
     dirty_since = None
     last_stat = time.time()
     last_dmg_save = 0
-    last_state_save = last_chars_save = 0
+    last_state_save = last_chars_save = -1e9      # time.monotonic() で数える(PC の時計が戻っても保存が止まらない)
     last_link = 0
     last_prune = time.time() - 86400 + 180      # 起動の3分後に1回、そのあとは1日おき(起動の途中・複数起動のときに書かないように)
     while not stop.wait(1):
@@ -2459,19 +2466,22 @@ def run_loop(core, lock, cfg, stop):
                     print("[状況] 経験値の通信(varID/種類: 回数・最大): " + ", ".join(
                         "{}: {}回・{:,}".format(k, v[0], v[1]) for k, v in sorted(core.exp_stats.items())))
             with lock:
-                core.tick()
+                try:
+                    core.tick()
+                except Exception as e:      # ここで止まると、後ろの保存が毎秒飛ばされる
+                    _loop_err(e)
                 # 保存は間をあける(戦闘中は毎秒書き直していて、Google Drive の同期でゲームの回線が混んでいた)。
                 # 書けなかったとき(Google Drive がファイルをつかんでいる等)は印を残して次に書き直す。ここで止まると以後なにも保存されない
-                if core.changed and time.time() - last_state_save >= STATE_SAVE_SEC:
-                    last_state_save = time.time()
+                if core.changed and time.monotonic() - last_state_save >= STATE_SAVE_SEC:
+                    last_state_save = time.monotonic()
                     try:
                         save_state(core)
                         core.changed = False
                     except Exception as e:
                         print("[保存] MD の記録を書けませんでした(あとで書き直します):", repr(e))
                     dirty_since = dirty_since or time.time()
-                if CHARS is not None and CHARS.changed and time.time() - last_chars_save >= CHARS_SAVE_SEC:
-                    last_chars_save = time.time()
+                if CHARS is not None and CHARS.changed and time.monotonic() - last_chars_save >= CHARS_SAVE_SEC:
+                    last_chars_save = time.monotonic()
                     CHARS.changed = False
                     if not save_chars():
                         CHARS.changed = True
