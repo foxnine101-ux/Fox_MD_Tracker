@@ -104,6 +104,9 @@ const stpDmgSig = (m) => JSON.stringify([simcSbCfg(m), atkFxSig()]);
 // 条件で効果が出る装備(「AGI 100 以上で…」など)があるので、式の答えは最後にラトリオの計算で確かめる(足りなければ1ずつ足す)
 const STP_AW = 10 + 10 / 111, STP_DW = 9 / 49, STP_KEYS = ["agi", "dex", "int", "vit", "str", "luk"], STP_LABEL = { agi: "AGI", dex: "DEX", int: "INT", vit: "VIT", str: "STR", luk: "LUK" };
 // 特性ステータス(試算に入れる。素点は model.pureStatus[6..11])。状態異常の持続時間・耐性・RES/MRES に効く(ラトリオの式)
+// チャットに貼ると、そのステータスを振るコマンド(例: /str+ 60)。振る量 = 試算 − 基本ステータス。差が0以下なら null
+const stpCmd = (k, v, base) => (v - base > 0 ? `/${k}+ ${v - base}` : null);
+const stpCopyBtn = (k, v, base) => { const c = stpCmd(k, v, base); return c ? `<button class="ghost stpcopy" data-stpcopy="${c}" title="チャットに貼ると振れるコマンドをコピーします">${c} コピー</button>` : `<button class="ghost stpcopy" disabled title="基本ステータスより増えていないので、振るものがありません">コピー</button>`; };
 const STP_TRAIT = ["pow", "sta", "wis", "spl", "con", "crt"], STP_TLABEL = { pow: "POW", sta: "STA", wis: "WIS", spl: "SPL", con: "CON", crt: "CRT" }, STP_TMAX = 200;
 // 状態異常ごとに、何のステータスが効くか(ラトリオ engine/ui/CExtraInfoAreaComponentManagerCalc.js の式から)
 const STP_AILSTAT = { "毒": "VIT", "スタン": "VIT", "凍結": "MDEF（無視を除く）", "呪い": "LUK", "暗黒": "INT", "睡眠": "AGI", "沈黙": "INT", "混乱": "LUK", "出血": "AGI", "石化": "MDEF（無視を除く）",
@@ -219,10 +222,10 @@ function stpMainHtml(m, S) {
   const dl = (v, v0, f = 0) => { const x = Math.round((v - v0) * Math.pow(10, f)) / Math.pow(10, f); return x ? ` <span class="${x > 0 ? "good" : "warn"}">(${x > 0 ? "+" : ""}${simcNum(x, f)})</span>` : ""; };
   const row = (k) => { const v = d[k], tot = v + e.bonus[k], base = m.status[k] || 1;
     return `<tr><td><b>${STP_LABEL[k]}</b></td><td class="stpc"><button class="ghost stpbtn" data-stpd="${k}:-10">−10</button><button class="ghost stpbtn" data-stpd="${k}:-1">−</button><input type="number" class="stpin" min="1" max="${MAXV}" data-stpv="${k}" value="${v}"><button class="ghost stpbtn" data-stpd="${k}:1">＋</button><button class="ghost stpbtn" data-stpd="${k}:10">＋10</button></td>
-      <td class="v">${e.bonus[k] ? `+${e.bonus[k]}` : "0"}</td><td class="v"><b>${tot}</b></td><td class="v muted">${v < MAXV ? stpCost(v + 1) - stpCost(v) : "-"}</td><td class="v muted">${stpCost(v)}</td><td class="muted">${v !== base ? `基本ステータス ${base}` : ""}</td></tr>`; };
+      <td class="v">${e.bonus[k] ? `+${e.bonus[k]}` : "0"}</td><td class="v"><b>${tot}</b></td><td class="v muted">${v < MAXV ? stpCost(v + 1) - stpCost(v) : "-"}</td><td class="v muted">${stpCost(v)}</td><td class="muted">${v !== base ? `基本ステータス ${base} ` : ""}${stpCopyBtn(k, v, base)}</td></tr>`; };
   const trow = (k, i) => { const v = d[k], K = STP_TLABEL[k], bon = (e.r.tot[K] || 0) - v, base = (m.pureStatus || [])[6 + i] || 0;
     return `<tr><td><b>${K}</b></td><td class="stpc"><button class="ghost stpbtn" data-stpd="${k}:-10">−10</button><button class="ghost stpbtn" data-stpd="${k}:-1">−</button><input type="number" class="stpin" min="0" max="${STP_TMAX}" data-stpv="${k}" value="${v}"><button class="ghost stpbtn" data-stpd="${k}:1">＋</button><button class="ghost stpbtn" data-stpd="${k}:10">＋10</button></td>
-      <td class="v">${bon ? `+${bon}` : "0"}</td><td class="v"><b>${v + bon}</b></td><td class="muted" colspan="3">${v !== base ? `特性ステータス ${base}` : ""}</td></tr>`; };
+      <td class="v">${bon ? `+${bon}` : "0"}</td><td class="v"><b>${v + bon}</b></td><td class="muted" colspan="3">${v !== base ? `特性ステータス ${base} ` : ""}${stpCopyBtn(k, v, base)}</td></tr>`; };
   return `<div class="stpmainw"><div><table class="multi"><tr><th>ステータス</th><th>素のステータス（試算）</th><th title="装備・カード・エンチャント・セット効果・支援・アイテムによる分">補正</th><th>合計</th><th title="あと1ポイント上げるのに要るポイント。上げるほど増えます">次の1ptの費用</th><th title="このステータスにここまでで使ったポイント">使用pt</th><th></th></tr>${STP_KEYS.map(row).join("")}<tr><td colspan="7" class="muted" style="padding-top:8px">特性ステータス（状態異常の耐性・持続時間、RES/MRES に効きます。ポイントは別枠のため、費用は出しません）</td></tr>${STP_TRAIT.map(trow).join("")}</table>
     <div class="opts"><span>使うポイント <b>${used}</b> ／ もらえる ${P ? P.earned : "-"} → 余り <b class="${remain !== null && remain < 0 ? "warn" : "good"}">${remain === null ? "-" : remain}</b></span>
       <button id="stpreflect" ${STP_KEYS.every((k) => d[k] === (m.status[k] || 1)) && STP_TRAIT.every((k, i) => d[k] === ((m.pureStatus || [])[6 + i] || 0)) ? "disabled" : ""} title="試算のステータスを、基本ステータスの欄に入れます">基本ステータスに反映</button><button class="ghost" id="stpreset" ${S.touched ? "" : "disabled"}>基本ステータスの値に戻す</button></div></div>
