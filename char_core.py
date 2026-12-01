@@ -66,10 +66,44 @@ def slot_key(it):
     return min([SLOT_ORDER.index(b) for b in SLOT_ORDER if w & b] or [99])
 
 
+# 武器のカード枠の先頭が「特別な印」のとき、その武器のカード枠はカードではない(rAthena と同じ決まり。jRO でも同じ形で届く)
+FORGE_MARK, NAMED_MARK, EGG_MARK = 0x00FF, 0x00FE, 0xFF00
+
+
+def split_slots(slots):
+    """カード枠4つ(u32×4)→ (本物のカード・エンチャントの番号の一覧, 製造・名前入り・ペットの卵の情報 または None)。
+    製造武器: [0]=0x00FF の印・[1]=属性(下位4ビット)と星のかけら(0x0500 ごとに1個)・[2][3]=作ったキャラの番号(下位16ビット+上位16ビット)。
+    名前入り: [0]=0x00FE の印・[2][3]=持ち主のキャラ番号([1] は本物のカードが入ることがある)。ペットの卵: [0]=0xFF00 の印(全部ペットの情報)。
+    これを番号のままカードとして読むと「ID255」「ID3840」のような、存在しないアイテムを探しにいってしまう。"""
+    raw = [c for c in slots if c]
+    c0 = slots[0] if slots else 0
+    if c0 == FORGE_MARK:
+        return [], {"kind": "forged", "raw": raw, "ele": slots[1] & 0x0F, "stars": ((slots[1] >> 8) & 0x0F) // 5, "maker": slots[2] | (slots[3] << 16)}
+    if c0 == NAMED_MARK:
+        return ([slots[1]] if slots[1] else []), {"kind": "named", "raw": raw, "maker": slots[2] | (slots[3] << 16)}
+    if c0 == EGG_MARK:
+        return [], {"kind": "egg", "raw": raw}
+    return raw, None
+
+
+def fix_forge(it):
+    """保存ずみの装備(前の版は、製造武器などの印をカードとして覚えた)を直す。直したら True。
+    前の版は 0 の枠を詰めて覚えたので元の並びは分からない → 印のある武器はカード無しにして、元の並び(raw)だけ残す(セットの ID を変えないため)。"""
+    if not isinstance(it, dict) or it.get("forge") or not it.get("cards"):
+        return False
+    ids = [c.get("id") for c in it["cards"]]
+    if ids[0] not in (FORGE_MARK, NAMED_MARK, EGG_MARK):
+        return False
+    kind = {FORGE_MARK: "forged", NAMED_MARK: "named", EGG_MARK: "egg"}[ids[0]]
+    it["forge"] = {"kind": kind, "raw": ids}
+    it["cards"] = []
+    return True
+
+
 def items_sig(items):
     """装備の中身(場所・アイテム・精錬・★・カード・ランダムOP)。同じなら同じセット。"""
     return json.dumps([[it.get("wear", 0) & ~COSTUME_BITS, it.get("itemId"), it.get("refine", 0), it.get("grade", 0),
-                        [c.get("id") for c in it.get("cards") or []],
+                        (it.get("forge") or {}).get("raw") or [c.get("id") for c in it.get("cards") or []],
                         [[o.get("index"), o.get("value")] for o in it.get("options") or []]]
                        for it in sorted(items, key=slot_key)])
 
@@ -307,10 +341,33 @@ class CharCore(object):
                     for kk in [kk for kk, v in sl.items() if v.get("inv") == 4 and not v.get("items") and not v.get("eq")]:
                         sl.pop(kk, None)      # 前の版が、衣装倉庫の空の一覧で W倉庫を上書きしたもの
             self._tidy_stores()
+            self._fix_forge_all()
             self._migrate_sets()
             self.repair_sets()
             self.resolve_sim_all()
             self._refresh_names()
+
+    def _fix_forge_all(self):
+        """製造武器の印を、カードとして覚えてしまっていた記録を直す(キャラ・倉庫・装備セット)。"""
+        n = 0
+        def walk(items):
+            nonlocal n
+            for it in items or []:
+                n += fix_forge(it)
+        for ch in self.chars.values():
+            if isinstance(ch, dict):
+                for k in ("equips", "bag", "items"):
+                    walk(ch.get(k))
+        for st in self.stores.values():
+            for sl in (st.values() if isinstance(st, dict) else []):
+                if isinstance(sl, dict):
+                    walk(sl.get("eq")); walk(sl.get("items"))
+        for table in (self.sets, self.shadows):
+            for s in table.values():
+                walk(s.get("items"))
+        if n:
+            self.changed = True
+            self.log("[キャラ] 製造武器の印をカードと読んでいた記録を {} 件直しました".format(n))
 
     def _refresh_names(self):
         """覚えてある装備セットの中で「ID123」のままの名前を、いまの名前の表で直す(あとから名前がわかったもの)。"""
@@ -465,6 +522,7 @@ class CharCore(object):
         return {"slot": "・".join(slots), "wear": bits, "loc": it.get("loc") or 0, "type": it.get("type"), "itemId": it.get("itemId"),
                 "name": self._item_name(it.get("itemId")), "refine": it.get("refine", 0), "grade": it.get("grade", 0),
                 "cards": [{"id": c.get("id"), "name": self._item_name(c.get("id"))} for c in it.get("cards") or []],
+                **({"forge": it["forge"]} if it.get("forge") else {}),
                 "options": [{"index": o.get("index"), "value": o.get("value"),
                              "text": (self.opt_names.get(str(o.get("index"))) or "OP{} {{v}}".format(o.get("index"))).replace("{v}", str(o.get("value")))}
                             for o in it.get("options") or []]}
@@ -1524,7 +1582,7 @@ class CharCore(object):
     @staticmethod
     def _ident(e):
         """装備の見分け用(番号・精錬・★・カード・ランダムOP)。倉庫の一覧と持ち物の一覧は同じ形式で届く。"""
-        return (e.get("itemId"), e.get("refine"), e.get("grade"), tuple(c.get("id") for c in e.get("cards") or []),
+        return (e.get("itemId"), e.get("refine"), e.get("grade"), tuple((e.get("forge") or {}).get("raw") or [c.get("id") for c in e.get("cards") or []]),
                 tuple((o.get("index"), o.get("value")) for o in e.get("options") or []))
 
     def claim_all(self):
@@ -1652,14 +1710,15 @@ class CharCore(object):
         self._recent_add[key] = recent
         if key not in self._synced:                            # 一覧を受け取っていない接続は、持ち物の番号が当てにならない
             return
-        cards = [{"id": c, "name": self._item_name(c)} for c in struct.unpack_from("<4I", pkt, 12) if c]
+        cards, forge = split_slots(struct.unpack_from("<4I", pkt, 12))
+        cards = [{"id": c, "name": self._item_name(c)} for c in cards]
         opts = []
         for k in range(5):
             oi, ov = struct.unpack_from("<HH", pkt, 40 + k * 5)
             if oi or ov:
                 opts.append({"index": oi, "value": ov, "param": pkt[40 + k * 5 + 4]})
         item = {"slot": "", "wear": 0, "loc": loc, "type": pkt[10], "itemId": itid, "name": self._item_name(itid), "refine": pkt[68], "grade": pkt[69],
-                "cards": cards, "options": opts, "inventoryIndex": idx}
+                "cards": cards, "options": opts, "inventoryIndex": idx, **({"forge": forge} if forge else {})}
         ch = self._ch()
         eq, bag = ch.get("equips") or [], ch.setdefault("bag", [])
         bag[:] = [x for x in bag if x.get("inventoryIndex") != idx]       # 同じ番号は使い回される(前の品は消えている)
@@ -1747,7 +1806,7 @@ class CharCore(object):
         """装備1件 68バイト。精錬と★は末尾にある(先頭ではない)。"""
         idx, itid = struct.unpack_from("<HI", e, 0)
         loc, wear = struct.unpack_from("<II", e, 7)
-        cards = struct.unpack_from("<4I", e, 15)
+        cards, forge = split_slots(struct.unpack_from("<4I", e, 15))
         # e[39] はランダムOPの数(使わない。5件ぶん全部見て、番号が0のものは飛ばす)
         opts = []
         for k in range(5):
@@ -1764,9 +1823,10 @@ class CharCore(object):
             "name": self._item_name(itid),
             "refine": e[65],
             "grade": e[66],
-            "cards": [{"id": c, "name": self._item_name(c)} for c in cards if c],
+            "cards": [{"id": c, "name": self._item_name(c)} for c in cards],
             "options": opts,
             "inventoryIndex": idx,
+            **({"forge": forge} if forge else {}),
         }
 
 
