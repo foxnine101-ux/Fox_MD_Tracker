@@ -35,7 +35,7 @@ function renderCalc(chars) {
     ${st.error ? `<span class="err">${esc(st.error)}</span>` : ""}`;
   if (bar.dataset.h !== barHtml) { bar.innerHTML = barHtml; bar.dataset.h = barHtml; bindRatFillBar(); }
   renderRatReport();
-  if ($("#ratchk")) $("#ratchk").onclick = async () => { $("#ratchk").textContent = "確認中…"; await ratStatus(true); render(); };
+  if ($("#ratchk")) $("#ratchk").onclick = async () => { $("#ratchk").textContent = "確認中…"; await ratStatus(true); bar.dataset.h = ""; render(); };      // 結果が前と同じだと帯が描き直されず「確認中…」のまま残るので、描き直しを強制する
   if ($("#ratupd")) $("#ratupd").onclick = ratUpdate;
   // 計算機そのもの(版が変わったときだけ読み込み直す)
   if (RAT_FRAME_VER !== st.commit && st.state !== "downloading") {
