@@ -179,7 +179,7 @@ function renderSimChara() {
     if (!SIMC.res) { try { SIMC.res = engCalc(m, simcAllKinds()); } catch (e) { SIMC.res = null; SIMC.msg = "計算できませんでした: " + e.message; } }
     const r = SIMC.res || { c: [], core: {}, tot: {} };
     const bon = (k, base) => r.tot[k] !== undefined && r.tot[k] !== null ? `<span class="bon" data-bon="${k}">+${(r.tot[k] || 0) - (base || 0)}</span>` : "";
-    const stat = (k, key) => `<tr><td>${k}</td><td><input type="number" min="1" max="200" data-st="${key}" value="${m.status[key] ?? 1}">${bon(k, m.status[key])}</td></tr>`;
+    const stat = (k, key) => `<tr><td>${k}</td><td><input type="number" min="1" max="200" data-st="${key}" value="${m.status[key] ?? 1}">${bon(k, m.status[key])} <button class="ghost stpcopy" data-stcopy="${key}">コピー</button></td></tr>`;
     const TR = ["POW", "STA", "WIS", "SPL", "CON", "CRT"];
     h += `<div class="simc simc2" id="sccmain">
       <div class="simrow2">${simcFold("base", "基本ステータス", `<table>
@@ -187,7 +187,7 @@ function renderSimChara() {
           <tr><td>BaseLv / JobLv</td><td><input type="number" min="1" max="300" data-st="baseLv" value="${m.status.baseLv ?? 1}"> / <input type="number" min="1" max="100" data-st="jobLv" value="${m.status.jobLv ?? 1}"></td></tr>
           ${stat("STR", "str")}${stat("AGI", "agi")}${stat("VIT", "vit")}${stat("INT", "int")}${stat("DEX", "dex")}${stat("LUK", "luk")}</table><div id="sccpt" style="margin-top:6px;font-size:13px">${simcPointsHtml(m)}</div>`)}
         ${simcFold("trait", "特性ステータス", `<table>
-          ${TR.map((k, i) => `<tr><td>${k}</td><td><input type="number" min="0" max="200" data-pure="${6 + i}" value="${(m.pureStatus || [])[6 + i] ?? 0}">${bon(k, (m.pureStatus || [])[6 + i])}</td></tr>`).join("")}</table>`)}</div>
+          ${TR.map((k, i) => `<tr><td>${k}</td><td><input type="number" min="0" max="200" data-pure="${6 + i}" value="${(m.pureStatus || [])[6 + i] ?? 0}">${bon(k, (m.pureStatus || [])[6 + i])} <button class="ghost stpcopy" data-stcopy="${STP_TRAIT[i]}">コピー</button></td></tr>`).join("")}</table>`)}</div>
       ${simcFold("opt", "ステータスシミュレーター", stpHtml(m), ` <span class="muted">（試算のステータスで、装備・支援の補正込みの ASPD・詠唱・HP を見ながら、いちばん安い振り方を探す）</span>`, true)}
       ${simcFold("res", "ステータス（計算結果）", `<div id="sccres">${simcResultHtml(m, r)}</div>`, ` <span class="muted" id="sccsum">${simcSumText(r)}</span>`, false)}
       ${simcFold("key", "ASPD・詠唱・ディレイ", `<div id="scckey">${simcKeyHtml(m, r)}</div>${simcRelHtml(m, "ac", "relkey", "ASPD・詠唱・ディレイに効く支援・アイテム・スキル")}<div id="scckeycmp" class="cmpbox">${simcCmpKeyHtml(m, r)}</div>`, ` <span class="muted foldsum" id="sccksum">${esc(simcKeySum(r))}</span>${simcCmpChips(m)}`)}
@@ -329,7 +329,7 @@ function renderSimChara() {
       const setV = (k, v) => { const tr = STP_TRAIT.includes(k); S.d[k] = tr ? Math.max(0, Math.min(STP_TMAX, Math.round(+v || 0))) : Math.max(1, Math.min(SIMC_STMAX, Math.round(+v || 1))); S.touched = true; me(); };
       g("stp").onclick = (e) => {
         const b = e.target.closest("[data-stpd]"); if (b) { const [k, dv] = b.dataset.stpd.split(":"); setV(k, S.d[k] + (+dv)); return; }
-        const cb = e.target.closest("[data-stpcopy]"); if (cb && !cb.disabled) { const t = cb.dataset.stpcopy, done = (ok) => { cb.textContent = ok ? "コピーしました" : "コピーできませんでした"; setTimeout(() => { cb.textContent = t + " コピー"; }, 1500); }; (async () => { try { await navigator.clipboard.writeText(t); done(true); } catch (_) { const ta = document.createElement("textarea"); ta.value = t; document.body.appendChild(ta); ta.select(); let ok = false; try { ok = document.execCommand("copy"); } catch (_2) {} ta.remove(); done(ok); } })(); return; }
+        const cb = e.target.closest("[data-stpcopy]"); if (cb && !cb.disabled) { stpCopyText(cb, cb.dataset.stpcopy, cb.dataset.stpcopy + " コピー"); return; }
         const po = e.target.closest("[data-stpot]"); if (po) { m.status.speedPot = +po.dataset.stpot; changed(); return; }
         const a = e.target.closest("[data-stpapply]"); if (a) { const key = a.dataset.stpapply, c = key[0] === "b" ? (S.sug && S.sug.best || [])[+key.slice(1)] : (S.sug && S.sug.list || [])[+key]; if (c) { S.d.agi = c.agi; S.d.dex = c.dex; S.d.int = c.int; S.touched = true; render(); } return; }
         if (e.target.closest("#stpreflect")) { STP_KEYS.forEach((k) => { m.status[k] = S.d[k]; }); m.pureStatus = m.pureStatus || []; STP_TRAIT.forEach((k, i) => { while (m.pureStatus.length < 12) m.pureStatus.push(0); m.pureStatus[6 + i] = S.d[k]; }); S.touched = false; SIMC.msg = "試算のステータスを、基本ステータスに入れました。"; changed(); return; }
@@ -477,6 +477,10 @@ function renderSimChara() {
       });
     });
     $("#view").querySelectorAll("[data-st]").forEach((el) => el.oninput = () => { const v = Math.max(1, Math.round(+el.value || 1)); ch.model.status[el.dataset.st] = v; recalc(); });
+    $("#view").querySelectorAll("[data-stcopy]").forEach((el) => el.onclick = () => {   // 基本・特性ステータスの欄: 値からコマンド(/str+ 79 など)を作ってコピー
+      const k = el.dataset.stcopy, i = STP_TRAIT.indexOf(k), v = i >= 0 ? (ch.model.pureStatus || [])[6 + i] || 0 : ch.model.status[k] || 1, c = stpCmd(k, v, stpFloor(k));
+      if (!c) { el.textContent = "振るポイントなし"; setTimeout(() => { el.textContent = "コピー"; }, 1500); return; }
+      stpCopyText(el, c, "コピー"); });
     $("#view").querySelectorAll("[data-pure]").forEach((el) => el.oninput = () => { ch.model.pureStatus[+el.dataset.pure] = Math.max(0, Math.round(+el.value || 0)); recalc(); });
     if (g("sccjob")) g("sccjob").onchange = async (e) => {
       // 職業を変える: その職業のまっさらな model を作り、Lv とステータスだけ引き継ぐ(装備・スキルは職業ごとに違うので引き継がない)
