@@ -50,6 +50,20 @@ $("#go").onclick = () => { PW = $("#pw").value.trim(); if (PW) load(); };
 $("#pw").onkeydown = (e) => { if (e.key === "Enter") $("#go").click(); };
 $("#logout").onclick = () => { store.del("md_pw"); PW = ""; DATA = null; showLogin(""); };
 // 更新ボタン: 耐性シート・ラトリオ(新しい版があれば取り込む)・共有の結びつけ・アップデート確認・公式データの収集も、ここでまとめて行う(今までは設定などで1つずつ押す必要があった)。この PC のツールの画面でだけ
+// 更新ボタン用: ラトリオの新しい版の確認 → あれば取り込む → 計算係(隠したラトリオ)と画面のラトリオを新しい版で開き直す。
+// ラトリオの画面で入力中のときだけ、消えてもいいか1回聞く(キャンセルなら確認だけ。あとでラトリオタブの「取り込む」で入れられる)
+async function ratRefresh() {
+  await ratStatus(true);
+  if (!RAT || !RAT.installed || !RAT.newer || RAT.state === "downloading") return;
+  if (TAB === "calc" && !confirm("ラトリオに新しい版があります。取り込むと、いまラトリオの画面で入力中の内容は消えます。取り込みますか？")) return;
+  await fetch("/api/ratorio", { method: "POST" }).then((r) => r.json()).catch(() => {});
+  for (let i = 0; i < 400; i++) { await ratStatus(); if (RAT.state !== "downloading") break; await sleep(800); }      // 取り込みが終わるまで待つ(最大 約5分)
+  if (RAT.error || RAT.newer) return;      // 失敗したときは、ラトリオタブの帯にエラーが出る
+  RAT_FRAME_VER = "";                      // 画面のラトリオ(iframe)は次の描画で新しい版を読み直す
+  ENG.ready = false; ENG.loading = null;   // 計算係も新しい版で作り直す(URL に版が入っているので、古い部品は混ざらない)
+  try { await engInit(); } catch (e) { /* 失敗は ENG.err に入る */ }
+  render();
+}
 let RELOADING = false;
 async function reloadAll() {
   if (RELOADING) return;      // 連打で同じ取り込みが重ならないように
@@ -58,7 +72,7 @@ async function reloadAll() {
   const b = $("#reload"); if (b) { b.disabled = true; b.textContent = "更新中…"; }
   const bg = [];      // 時間のかかるもの(ネットに出る)は待たない。ボタンは記録の読み直しが終わったら戻し、終わったものから画面に反映する
   if (typeof LOCAL !== "undefined" && LOCAL) {
-    bg.push(ratStatus(true).catch(() => {}));      // ラトリオは新しい版があるかの確認だけ(取り込みは、ラトリオ・計算機で入力中の内容が消えないよう、ラトリオタブの「取り込む」を押したときだけ)
+    bg.push(ratRefresh().catch(() => {}));      // ラトリオ: 新しい版があれば取り込んで、計算係・ラトリオの画面も新しい版で開き直す(更新ボタンを押したのだから)
     bg.push((async () => { await fetch("/api/links", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ refresh: 1 }) }); await sharedLoad(); })().catch(() => {}));
     bg.push(checkUpdate(true).catch(() => {}));      // 新しい版の確認だけ(入れ替えはバーの「今すぐアップデート」を押したときだけ)
     const O = DATA && DATA.official;
