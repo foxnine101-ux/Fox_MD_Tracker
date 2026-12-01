@@ -50,6 +50,8 @@ const UNL = `<span class="unl" title="ゲームのアイテムと結びついて
 function itemLine(it, sim) {
   const head = `${it.refine ? `+${it.refine} ` : ""}${it.grade ? `[★${it.grade}] ` : ""}${it.name}`;
   const cards = (it.cards || []).map((c) => esc(c.name) + (sim && c.id == null ? UNL : ""));
+  const fg = it.forge;      // 製造武器・名前入り・ペットの卵(カード枠にカードではない情報が入っている)
+  if (fg) cards.unshift(fg.kind === "forged" ? `製造${fg.stars ? "★".repeat(fg.stars) : ""}` : fg.kind === "named" ? "名前入り" : "ペットの卵");
   return `<span class="eq-name">${esc(head)}</span>${sim && it.itemId == null ? UNL : ""}${cards.length ? ` <span class="muted">（${cards.join("，")}）</span>` : ""}`
     + ((it.options || []).length ? `<div class="eq-opt">${it.options.map((o) => esc(o.text)).join(" ／ ")}</div>` : "");
 }
