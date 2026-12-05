@@ -297,6 +297,14 @@ class DmgCore(object):
         self.recent = []                    # 最近の被ダメ
         self.samples = {}
         self.changed = False
+        self.on_event = None                # (種類, 接続, 中身) を受け取る関数(loc_core の道のり記録。"hit" / "ail" / "mob")。無ければ何もしない
+
+    def _emit(self, kind, key, d):
+        if self.on_event is not None and key is not None:
+            try:
+                self.on_event(kind, key, d)
+            except Exception:
+                pass
 
     # ---------------- 保存 ----------------
     def snapshot(self):
@@ -905,6 +913,7 @@ class DmgCore(object):
         st[0] += 1
         st[1] = int(now)
         self.changed = True
+        self._emit("ail", key, {"ail": ail, "src": who, "skill": skill})
 
     def _rename_who(self, old, new):
         """記録の中の相手の名前 old を new に付けかえる(同じ行があればまとめる)。"""
@@ -1051,6 +1060,10 @@ class DmgCore(object):
                 self.changed = True
             if key is not None:
                 self._seen_mob(key, aid)
+                if self.on_event is not None and len(pkt) >= 25:
+                    p = self.pos.get(aid)
+                    self._emit("mob", key, {"cls": struct.unpack_from("<H", pkt, 23)[0], "name": shown_name(nm or ""),
+                                            "x": p[2] if p else None, "y": p[3] if p else None})
 
     def _gear_set(self, name, now):
         """いまの装備のまとめを、同じものは同じIDにして覚える。わからなければ ""。"""
@@ -1134,6 +1147,7 @@ class DmgCore(object):
                             "kind": kind, "ele": ele, "est": 1 if est else 0, "dist": dist, "gear": gid, "coat": coat})
         del self.recent[:-RECENT_MAX]
         self.changed = True
+        self._emit("hit", key, self.recent[-1])
 
     # ---------------- ウェブ用 ----------------
     def for_char_gear(self, name, top=40):
