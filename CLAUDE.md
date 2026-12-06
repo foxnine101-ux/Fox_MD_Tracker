@@ -9,12 +9,12 @@
 - **正は GitHub の main**。作業の最初に `git pull --rebase origin main`、区切りごとに push。別のセッション(フォーク)が先に進んでいることがある。`md_tracker.py` の `VERSION` もいま何版か読み直す
 - **作業の最初に動作ログを見る(利用者の決めたルール)**: 依頼が別の内容でも、まず本番フォルダ(**2026-11-30 から Yuel の `F:\Claude_Data\Fox_MD_Tracker_Master`(Google Drive の外)**。Resi からは見えないので、Yuel につないで読む)の `動作ログ.txt` の末尾と、ID が絡む行(`マップ=`・MD 名・「不明」や `ID数字` のまま出ている名前・エラー)を確かめ、マップ ID・モンスター ID・名前の対応が台帳(`map_ledger`・`mob_ids.json` など)と食い違っていないか見てから答える。見つけたものは回答の最後に短く報告し、直せるものは直す
 - コミットは `git -c user.name=Claude -c user.email=noreply@anthropic.com commit`(既定のメールだと GitHub が push を拒否)。メッセージは日本語
-- 公開: `PYTHONIOENCODING=utf-8 python tools/release.py <版> "<日本語メッセージ>" --notes <公開メモ>`(検査 → VERSION → release_notes.md → コミット → push → Actions 成功まで待つ。`--dry-run` で検査だけ)。**公開メモは先頭が見出し行(「・…（v2.xx.x）」)、続きが「  - …」の箇条書き。メモのファイルはリポジトリの外(scratchpad)に置く**(`git add -A` で入る)。メッセージに絵文字を入れない(cp932 で落ちる)。細かい公開を重ねない(利用者の希望)。リリース前に critic に diff を見せる。場所探しは scout
+- 公開: `PYTHONIOENCODING=utf-8 python tools/release.py <版> "<日本語メッセージ>" --notes <公開メモ>`(検査 → VERSION → release_notes.md → コミット → push → Actions 成功まで待つ → できた exe に署名して `.sig` をリリースに置く。`--dry-run` で検査だけ)。**公開メモは先頭が見出し行(「・…（v2.xx.x）」)、続きが「  - …」の箇条書き。メモのファイルはリポジトリの外(scratchpad)に置く**(`git add -A` で入る)。メッセージに絵文字を入れない(cp932 で落ちる)。細かい公開を重ねない(利用者の希望)。リリース前に critic に diff を見せる。場所探しは scout
 - 画面のテスト: `python tools/ui_test_server.py`(ポート 18788・保存は一時フォルダ・起動時に `web/*.js` を写すので JS を直したら起動し直す)。本物のデータは `--data <フォルダ>` で読むだけ、計算機の中身は `--ratorio <フォルダ>`。確認は新しいタブで。自動更新の確認は `tools/redraw_check.js`(`{kept:true, redrawn:true}` が正常)
 - 検査: `python -m pyflakes *.py`、`web/*.js` を1つずつ `node --check`(`release.py` がやる)。**属性やメソッドを足すときは同名が無いか grep**(`self.kinds` が `kinds()` を上書きして `/api/data` が落ちた)。公開前は本物のデータで `/api/data` が 200 で返ることを確認
 - **フォルダの役割**(パスは Resi の書き方。Yuel では `C:\GoogleDrive\Claude` を `F:\GoogleDrive\Claude` に読みかえる): 本番 = Yuel の `F:\Claude_Data\Fox_MD_Tracker_Master`(利用者が実際に使っている exe とデータ。**2026-11-30 に Google Drive の中から引っ越した**: Drive の中だと記録の保存のたびに Drive が上げ直し、戦闘中のゲームが遅れる疑いがあったため。デスクトップのショートカットとスタートアップの `Fox_MD_Tracker.vbs` がここを指す。Drive 側の元は `Fox_MD_Tracker_Master_旧(2026-11-30)`、11/28 で止まっていた古い写しは `F:\Claude_Data\Fox_MD_Tracker_Master_旧(11-28)`。**読むだけ**・`設定.json` は送信キーがあるので開かない) / 開発の作業フォルダ = `C:\GoogleDrive\Claude\Fox_MD_Tracker`(コードを直して試す側。GitHub のクローン)。クラウドのセッションでは GitHub から取ったクローンで作業することもある
 - 開発用のデータのコピー: `C:\GoogleDrive\Claude\Fox_dev_data\Fox_MD_Tracker\`(2026-11-28 に存在を確認。環境変数 `FOX_MD_HOME` で `DATA_HOME` を差しかえる。`tools/run_dev.bat`)。昔の場所(`C:\Users\fuso1\Desktop\Fox_MD_Tracker`・`F:\Claude\…`・`C:\Users\izuna\work\…`)はもう使わない
-- 公開の落とし穴: 作業ツリー(worktree)は古い写しから始まる → 最初に pull。`release.py` は作業ツリーでは使えない(手で `git fetch && git rebase origin/main && git push origin HEAD:main` → `gh run watch`)。`release.py` は `git add -A` なので、鍵・`api.txt`・データを置かない
+- 公開の落とし穴: 作業ツリー(worktree)は古い写しから始まる → 最初に pull。`release.py` は作業ツリーでは使えない(手で `git fetch && git rebase origin/main && git push origin HEAD:main` → `gh run watch` → `python tools/sign_release.py sign <版>`)。`release.py` は `git add -A` なので、鍵・`api.txt`・データを置かない
 - 新しく通信を足すときは `context=netutil.CTX` を付ける(証明書エラー対策)
 - **教訓(再発したもの)**: ①保存するものに変わりうる辞書を参照で入れない(コピーする)②同じデータを作る場所は全部探す(`SIMC.report` が2か所)③「PID が生きている」は「自分が動いている」ではない(mutex を使う)④押せないボタンは反応がないように見える → 理由を出す ⑤「署名が無い」問題はインストーラー形式を変えても直らない ⑥heredoc で日本語・バックスラッシュ入りのコードを書くと壊れる → ファイルに書いて実行するか Edit を使う
 
@@ -36,7 +36,7 @@
 | `lantern_core.py` | ランタンハント(座標の取り込み・マップ ID・暗号化した同梱データ) |
 | `quest_names.py` | RO の `System/*.lub`(Lua バイトコード)を自前で読む小さな VM。クエスト名・イベント |
 | `ratorio_core.py` | 計算機(ROラトリオ)をフォーク `foxnine101-ux/ratorio` から取り込み、exe の隣の「ラトリオ」に置く(変わった分だけ)。**本家の更新はフォークに merge するだけ** |
-| `license_core.py` / `records_sync.py` / `netutil.py` / `updater.py` / `appwin.py` / `tray.py` / `ocr_core.py` / `edition.py` | 利用キー・2台の同期 / 記録の引っ越し / 証明書つき通信 / 自動アップデート / 専用の窓(pywebview)/ トレイ / スクショからアイテム名 / 公開版・開発版の切りかえ |
+| `license_core.py` / `records_sync.py` / `netutil.py` / `updater.py` / `update_sign.py` / `appwin.py` / `tray.py` / `ocr_core.py` / `edition.py` | 利用キー・2台の同期 / 記録の引っ越し / 証明書つき通信 / 自動アップデート / アップデートの署名(Ed25519) / 専用の窓(pywebview)/ トレイ / スクショからアイテム名 / 公開版・開発版の切りかえ |
 
 データ(同梱): `id2name.json`(アイテム名)・`item_names_fix.json`(手直し)・`item_link.json`(ゲームの番号→ラトリオの番号)・`gear_info.json`(耐性)・`skill_*.json`・`mob_info.json`・`mob_ids.json`(モンスター番号→ID名)・`option_names.json`・`calc_data.json`・`ail_counter.json`・`packet_lengths.json`・`ratorio_cdn/`・`lantern_seed.bin`(暗号化)。データファイルを増やしたら `build.yml` の `--add-data` 2か所(公開版・開発版)にも足す。作り方は `tools/make_*.py`(コメントに引数)。
 
@@ -48,6 +48,8 @@
 
 ## ビルド・公開
 `main` に push → GitHub Actions(`build.yml`)。公開版 `Fox_MD_Tracker.exe` は `VERSION` が上がったときだけリリースに置く(本文は `release_notes.md`)。開発版は毎回 Artifacts(自動更新なし)。署名は無い(スマート アプリ コントロールがオンの PC では起動できない。利用者の方針: 無理に使ってもらわない・オフにできる人だけ)。**ビルドの Python は 3.14.10**(3.11.9 は ssl の脆弱性 CVE-2026-115557。3.11 の修正版は Windows 用が配られない)。RO Storage Manager(ragnalog)も署名なし。
+
+**アップデートの署名(2026-12-06〜)**: exe そのもの(Windows の署名)とは別に、自動アップデートが本物の exe か確かめる署名。`update_sign.py`(Ed25519・標準ライブラリだけ)の `PUBLIC_KEYS` に公開の鍵が入った版からは、リリースに `Fox_MD_Tracker.exe.sig`/`MDTracker.exe.sig`(名前・版・SHA-256 に署名した JSON)が無い・合わないと入れ替えない(無いあいだは知らせずに待つ)。`PUBLIC_KEYS` が空のあいだは今までどおり。秘密の鍵は**開発者の PC だけ**(ふだんは `~/.fox_md_tracker/Fox_MD_Tracker_署名鍵.txt`・`FOX_SIGN_KEY_FILE` で変更可。リポジトリ・GitHub・同期フォルダに置かない・開かない)。`python tools/sign_release.py keygen`(1回だけ。公開の鍵を `update_sign.py` に書く)/ `sign <版>`(release.py が自動で呼ぶ)/ `verify <版>`。鍵を入れた版を出したあとは**毎回署名が要る**(忘れると利用者が更新しない)。鍵をなくしたら新しい鍵を入れた版を手で配るしかない(鍵の入れかえは、新旧両方の鍵を入れた版を出してから古い鍵を外す)。試験: `python tools/test_update_sign.py`
 
 ## jRO の通信で確かめた形(rAthena と違うところ)
 - 出現 09FD/09FE/09FF: 名前は 90/83/84 バイト目から最後まで(可変長)、ID は 5、種類 pkt[4](5=モンスター・0=プレイヤー・6=NPC・7=ペット・10=精霊)、職業(クラス)は 23(= rAthena mob_db の Id)、速さは 13
