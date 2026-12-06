@@ -83,6 +83,19 @@ function dmgByGear(cs, w, W, G) {
 }
 function dmgPlace(w) { return (DATA.dmg_places || {})[w] || w; }      // 場所の名前の見せ方(「MD herbs2」→「隠された花園（保安区域） [herbs2]」)。記録のキーは変えない
 let DMG_CHAR_AUTO = true;                 // キャラを自分で選ぶまでは、いまログインしているキャラを出す
+// 死亡の記録: 自分の 0080(理由1)を合図に、直前10秒の被ダメ・HP・原因をまとめたもの(dmg_core の _death)
+function deathsHtml() {
+  const rows = (DATA.dmg_deaths || []).filter((r) => (!DMG_CHAR || r.char === DMG_CHAR) && (!DMG_MD || r.where === DMG_MD)).slice(-15).reverse();
+  if (!rows.length) return "";
+  const num = (v) => (v == null ? "?" : Number(v).toLocaleString());
+  let h = `<h2>死亡の記録</h2><div class="panel tablewrap"><table class="dm-t"><thead><tr><th>時刻</th><th class="l">キャラ</th><th class="l">場所</th><th class="l">原因（最後の一撃）</th><th>最後のHP</th><th>超過</th><th>復活</th></tr></thead><tbody>`;
+  for (const r of rows) {
+    const hits = (r.hits || []).map((x) => `${x[0]}秒　${esc(x[1])}の${esc(x[2])}　${num(x[3])}${x[4] > 1 ? `（${x[4]}ヒット）` : ""}`).join("<br>");
+    const trace = (r.trace || []).map((x) => `${x[0]}秒 HP ${num(x[1])}`).join("<br>");
+    h += `<tr><td class="muted">${when(r.t)}</td><td class="l">${esc(cn(r.char))}</td><td class="l muted">${esc(dmgPlace(r.where))}</td><td class="l"><details><summary>${esc(r.cause)}</summary><div class="hint">${hits ? "<b>直前の被ダメ</b><br>" + hits : "直前10秒に被ダメの通信はありません"}${trace ? "<br><b>HPの動き</b><br>" + trace : ""}</div></details></td><td>${num(r.hp)}${r.maxhp ? ` <span class="muted">/ ${num(r.maxhp)}</span>` : ""}</td><td>${r.over != null && r.over > 0 ? "+" + num(r.over) : "-"}</td><td class="muted">${r.revive ? when(r.revive) : "-"}</td></tr>`;
+  }
+  return h + `</tbody></table></div><p class="hint">死んだ瞬間（自分の「消えた」通信・理由1）に、直前10秒の被ダメとHPを残したものです。「超過」は、最後の一撃が残りHPを何ダメージ超えたか。自分のスキルによる自傷（グランドクロスなど）も「自分」として出ます。被ダメの通信が無いときは、毒・アイテム・状態異常などで死んだとみられます。</p>`;
+}
 function renderDmg(chars, now) {
   const withDmg = chars.filter((c) => Object.keys((DATA.chars[c] || {}).dmg || {}).length);
   if (DMG_CHAR_AUTO) { const nc = nowChar(); if (nc && withDmg.includes(nc)) DMG_CHAR = nc; }
@@ -101,6 +114,7 @@ function renderDmg(chars, now) {
     ${usedGear.size ? `<label>装備 <select id="dmgear"><option value="">すべて</option>${[...usedGear].filter((id) => G[id]).sort((a, b) => G[a].letter.localeCompare(G[b].letter, undefined, { numeric: true })).map((id) => `<option value="${esc(id)}" ${id === DMG_GEAR ? "selected" : ""}>${G[id].letter}: ${esc(G[id].name ? G[id].name + "（" + gearText(G[id].p) + "）" : gearText(G[id].p))}</option>`).join("")}</select></label>` : ""}
     ${typeof LOCAL !== "undefined" && LOCAL ? `<button class="ghost" id="dmclear">${DMG_CHAR ? esc(cn(DMG_CHAR)) + " の" : "全部の"}記録を消す</button>` : ""}</div>`;
   h = officialHtml() + h;          // 名前が分からない攻撃者(mobGroupsHtml)は、表のいちばん下に出す
+  h += deathsHtml();               // 死亡の記録(選んでいるキャラ・場所で絞る)
   if (!mds.length) {
     h += `<div class="panel empty">まだ被ダメの記録がありません。<br>Fox_MD_Tracker v2.0.0 以上を起動したまま狩りをすると、受けた攻撃がここにたまります。</div>`;
     $("#view").innerHTML = h + mobGroupsHtml() + skillFixHtml(); bindDmg(); return;

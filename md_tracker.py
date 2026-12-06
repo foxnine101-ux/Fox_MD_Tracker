@@ -49,7 +49,7 @@ try:
 except Exception:
     char_core = None
 
-VERSION = "2.58.107"
+VERSION = "2.58.108"
 try:
     from edition import DEV   # 開発版かどうか(ビルドで書きかわる)
 except Exception:
@@ -74,6 +74,7 @@ DMG_RAW_FILE = os.path.join(DATA_HOME, "被ダメ_確認用データ.json")   # 
 NAMES_CACHE = os.path.join(DATA_HOME, "quest_names_cache.json")
 LOCK_FILE = os.path.join(os.environ.get("TEMP", "/tmp"), "md_tracker.lock")
 LOG_FILE = os.path.join(DATA_HOME, "動作ログ.txt")
+DEATHS_SHOW = 60      # 画面に送る死亡の記録の数
 DEATH_FILE = os.path.join(DATA_HOME, "死亡調査.txt")      # 死亡の合図の調査(この PC だけ・.gitignore)
 
 _print = print
@@ -549,6 +550,7 @@ def start_live_server(core, lock, cfg):
                     data = build_payload(core, history=300)
                     if DMG is not None:
                         data["dmg_recent"] = DMG.recent[-200:]
+                        data["dmg_deaths"] = DMG.deaths[-DEATHS_SHOW:]      # 死亡の記録(最後のHP・直前の被ダメ・原因)
                         data["dmg_places"] = DMG.place_labels()      # 場所の名前 -> 「日本語の名前（元のID）」(画面の見せ方だけ。記録のキーは変えない)
                         data["dmg_skills"] = DMG.seen_list()
                         data["dmg_kinds"] = DMG.kinds()

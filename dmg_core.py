@@ -83,7 +83,10 @@ OPT1_NAMES = {1: "石化", 2: "凍結", 3: "スタン", 4: "睡眠", 6: "石化"
 OPT2_NAMES = {0x0001: "毒", 0x0002: "呪い", 0x0004: "沈黙", 0x0008: "混乱", 0x0010: "暗闇", 0x0040: "出血",
               0x0080: "猛毒", 0x0100: "恐怖"}
 CAUSE_SEC = 3           # 状態異常になる前この秒数以内に受けた技を「原因」とみなす
-OPS = ({OP_ACT, OP_SKILL, OP_NAME, OP_NAME_ALL, OP_NAME_TITLE, OP_OPT, OP_CAST, OP_UNIT} | set(OP_SPAWN) | set(OP_POS)
+OP_VANISH, OP_PARAM, OP_REVIVE = 0x0080, 0x00B0, 0x0148     # 消えた(自分で理由1=死亡)・パラメータの変化(変数5=いまのHP・6=最大HP)・蘇生
+DEATH_MAX = 100         # 死亡の記録の数
+DEATH_SEC = 10.0        # 死亡の前にさかのぼる秒数(被ダメ・HP)
+OPS = ({OP_VANISH, OP_PARAM, OP_REVIVE, OP_ACT, OP_SKILL, OP_NAME, OP_NAME_ALL, OP_NAME_TITLE, OP_OPT, OP_CAST, OP_UNIT} | set(OP_SPAWN) | set(OP_POS)
        | set(OP_ICON) | set(OP_USE))
 POS_RAW_MAX = 60        # 位置の通信(距離で近接/遠距離を決めるための下調べ用)
 UNKNOWN_NAME = "名前不明"
@@ -295,6 +298,8 @@ class DmgCore(object):
         self.ring = {}                      # 接続 -> 最近の通信 [(op, 先頭)](名前がわからない相手を調べる用)
         self.stats = {}                     # キャラ -> MD -> "相手|技" -> [回数, 合計, 最大, 最後, ヒット数合計]
         self.recent = []                    # 最近の被ダメ
+        self.deaths = []                    # 死亡の記録 [{t, char, where, hp, hits[], trace[], over, cause, revive}](自分の 0080 理由=1 が合図。2026-12-06 に実機で確認)
+        self._dth = {}                      # 接続 -> {"seq": 通信の順番, "hp": [(順番, 時刻, HP)], "hits": [(順番, 時刻, 相手, 技, ダメージ, ヒット数)], "maxhp": 最大HP}
         self.samples = {}
         self.changed = False
 
@@ -302,12 +307,14 @@ class DmgCore(object):
     def snapshot(self):
         return {"stats": self.stats, "recent": self.recent[-RECENT_MAX:], "seen": self.seen,
                 "sets": self.sets, "gstats": self.gstats, "ails": self.ails, "acts": self.acts,
-                "mob_seen": self.mob_seen, "links": self.links, "cls_name": self.cls_name, "monnames": sorted(self.monnames)[-PLAYERS_MAX:]}
+                "mob_seen": self.mob_seen, "links": self.links, "cls_name": self.cls_name, "monnames": sorted(self.monnames)[-PLAYERS_MAX:],
+                "deaths": self.deaths[-DEATH_MAX:]}
 
     def restore(self, d):
         if d:
             self.stats = d.get("stats") or {}
             self.recent = d.get("recent") or []
+            self.deaths = d.get("deaths") or []
             self.seen = d.get("seen") or {}
             self.sets = d.get("sets") or {}
             self.gstats = d.get("gstats") or {}
@@ -378,7 +385,7 @@ class DmgCore(object):
             else:                                        # 両方あれば、新しい方に無い場所だけ足す
                 for where, v in d.pop(old).items():
                     d[new].setdefault(where, v)
-        for r in self.recent:
+        for r in self.recent + self.deaths:
             if r.get("char") == old:
                 r["char"] = new
         for s in self.sets.values():
@@ -716,8 +723,10 @@ class DmgCore(object):
             self.ails.pop(char, None)
             self.acts.pop(char, None)
             self.recent = [r for r in self.recent if r.get("char") != char]
+            self.deaths = [r for r in self.deaths if r.get("char") != char]
         else:
             self.stats, self.recent, self.gstats, self.sets, self.ails, self.acts = {}, [], {}, {}, {}, {}
+            self.deaths = []
         self.changed = True
 
     # ---------------- 通信 ----------------
@@ -750,6 +759,11 @@ class DmgCore(object):
         if op not in OPS:
             return
         try:
+            if op == OP_PARAM or op == OP_REVIVE:
+                self._life(key, op, pkt)
+                return
+            if op == OP_VANISH:
+                self._life(key, op, pkt)        # 自分の死亡の合図。0x0080 は「相手が消えた」の処理(OP_POS)にも使うので、止めずに続ける
             if op in OP_ICON or op == OP_OPT or op in OP_USE or op == OP_CAST:
                 self._status(key, op, pkt)
             elif op in OP_POS:
@@ -775,6 +789,8 @@ class DmgCore(object):
                 div = struct.unpack_from("<h", pkt, 27)[0]
                 kind = pkt[29]
                 left = struct.unpack_from("<i", pkt, 30)[0]
+                if self._mine(key, tgt) and kind in (0, 4, 8, 9, 10):
+                    self._took(key, src, tgt, 0, dmg + max(left, 0), div)
                 if self._mine(key, tgt) and src != tgt:
                     tick = struct.unpack_from("<I", pkt, 10)[0]
                     dist = self.distance(key, src, tick)
@@ -788,6 +804,8 @@ class DmgCore(object):
                 src, tgt = struct.unpack_from("<II", pkt, 4)
                 dmg = struct.unpack_from("<i", pkt, 24)[0]
                 lv, div = struct.unpack_from("<hh", pkt, 28)
+                if self._mine(key, tgt):
+                    self._took(key, src, tgt, skid, dmg, div)
                 if self._mine(key, tgt) and src != tgt:
                     tick = struct.unpack_from("<I", pkt, 12)[0]
                     dist = self.distance(key, src, tick)
@@ -796,6 +814,86 @@ class DmgCore(object):
                     self._hit(key, src, skid, dmg, div, False, lv, dist=dist)
         except struct.error:
             pass
+
+    # ---------------- 死亡の記録 ----------------
+    def _st(self, key):
+        d = self._dth.get(key)
+        if d is None:
+            d = self._dth[key] = {"seq": 0, "hp": [], "hits": [], "maxhp": 0}
+        d["seq"] += 1
+        return d
+
+    def _took(self, key, src, tgt, skid, dmg, div):
+        """自分への被ダメ(自分が自分に与えたもの = グランドクロスの自傷なども含む)を、死因の手がかりとして覚える(直近 DEATH_SEC 秒だけ)"""
+        if dmg <= 0:
+            return
+        d = self._st(key)
+        now = time.time()
+        if src not in self.names and src in self.units:
+            src = self.units[src]                     # 技の設置物の当たり → 置いた人(自分が置いたものなら自傷)
+        skill = self.skill_name(skid) if skid else "通常攻撃"
+        if src == tgt or self._mine(key, src):
+            who = "自分"
+        else:
+            who = self.names.get(src) or self._rule_name(self._where(key), skill) or "ID{}".format(src)
+        d["hits"].append((d["seq"], now, who, skill, dmg, max(div, 1)))
+        while d["hits"] and (len(d["hits"]) > 60 or now - d["hits"][0][1] > DEATH_SEC * 3):
+            d["hits"].pop(0)
+
+    def _life(self, key, op, pkt):
+        """HP(00B0 変数5・6)・自分の死亡(0080 理由1)・自分の蘇生(0148)。通信の形は 2026-12-06 の死亡調査で確認(jRO)"""
+        c = self.md.conn.get(key) or {}
+        aid = c.get("aid")
+        now = time.time()
+        if op == OP_PARAM and len(pkt) >= 8:
+            vid, val = struct.unpack_from("<Hi", pkt, 2)
+            if vid == 5:
+                d = self._st(key)
+                d["hp"].append((d["seq"], now, val))
+                while d["hp"] and (len(d["hp"]) > 60 or now - d["hp"][0][1] > DEATH_SEC * 3):
+                    d["hp"].pop(0)
+            elif vid == 6:
+                self._st(key)["maxhp"] = val
+        elif op == OP_VANISH and len(pkt) >= 7 and aid is not None and pkt[6] == 1 and struct.unpack_from("<I", pkt, 2)[0] == aid:
+            self._death(key, now)
+        elif op == OP_REVIVE and len(pkt) >= 8 and aid is not None and struct.unpack_from("<I", pkt, 2)[0] == aid:
+            name = self.md.name_for(key)
+            for r in reversed(self.deaths):
+                if r.get("char") == name:
+                    if not r.get("revive") and now - r["t"] < 1800:
+                        r["revive"] = int(now)
+                        self.changed = True
+                    break
+
+    def _death(self, key, now):
+        name = self.md.name_for(key)
+        if not name:
+            return
+        if self.deaths and self.deaths[-1].get("char") == name and now - self.deaths[-1]["t"] < 5:
+            return                                           # 同じ死亡の二重取り
+        d = self._st(key)
+        hp = [x for x in d["hp"] if x[2] > 1]                # 死亡のあとは HP が 1 になる(実測)ので、直前の 2 以上の最後の値
+        last_hp = hp[-1] if hp else None
+        lo = now - DEATH_SEC
+        hits = [h for h in d["hits"] if h[1] >= lo]
+        after = [h for h in hits if last_hp is None or h[0] > last_hp[0]]       # 最後のHPの通信のあとに受けた分(HPに反映される前に死んだ分)
+        pend = sum(h[4] for h in after)
+        over = (pend - last_hp[2]) if (last_hp and after) else None            # 最後の一撃のあと、HPをどれだけ超えたか
+        if hits:
+            top = hits[-1]
+            cause = "{}の{}".format("自分" if top[2] == "自分" else top[2], top[3])
+            if top[2] == "自分":
+                cause = "自傷（{}）".format(top[3])
+        else:
+            cause = "被ダメ以外（毒・アイテム・状態異常など。被ダメの通信が無かった）"
+        rec = {"t": int(now), "char": name, "where": self._where(key), "hp": last_hp[2] if last_hp else None, "maxhp": d["maxhp"] or None,
+               "over": over, "cause": cause,
+               "hits": [[round(h[1] - now, 2), h[2], h[3], h[4], h[5]] for h in hits[-12:]],
+               "trace": [[round(x[1] - now, 2), x[2]] for x in d["hp"] if x[1] >= lo][-15:], "revive": 0}
+        self.deaths.append(rec)
+        del self.deaths[:-DEATH_MAX]
+        self.changed = True
+        self.log("[死亡] {} 最後のHP {} / {} → {}".format(name, rec["hp"], cause, ("超過 {}".format(over) if over is not None else "超過なし/不明")))
 
     def _raw(self, key, op, pkt, parsed, unknown=False):
         """通信そのものを残す(あとで形を確かめる・直す用)。"""
