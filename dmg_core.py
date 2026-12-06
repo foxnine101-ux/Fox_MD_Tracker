@@ -290,6 +290,7 @@ class DmgCore(object):
         self.last_act = {}                  # 接続 -> 最後に受けた技 (時刻, 相手, 技)
         self.pos = {}                       # ID -> [x0, y0, x1, y1, 開始時刻, 速さ](いるマップの中だけ)
         self.me = {}                        # 接続 -> 自分の [x0, y0, x1, y1, 開始時刻, 速さ]
+        self.speed = {}                     # 接続 → 自分の歩く速さ(ミリ秒/マス。00B0 変数0 が届いたら)
         self.on_pos = None                  # 自分の位置が変わったら呼ぶ (接続, キャラ, マップ, x, y, ワープか)。マップの DB(map_db)用
         self.on_hit = None                  # 被ダメ1件ごとに呼ぶ (接続, recent と同じ形)
         self.on_ail = None                  # 状態異常にかかったら呼ぶ (接続, キャラ, 状態異常)
@@ -865,6 +866,8 @@ class DmgCore(object):
                     d["hp"].pop(0)
             elif vid == 6:
                 self._st(key)["maxhp"] = val
+            elif vid == 0 and 20 <= val <= 1000:
+                self.speed[key] = val                        # 歩く速さ(1マスのミリ秒。00B0 変数0。届いたときだけ)
         elif op == OP_VANISH and len(pkt) >= 7 and aid is not None and pkt[6] == 1 and struct.unpack_from("<I", pkt, 2)[0] == aid:
             self._death(key, now)
         elif op == OP_REVIVE and len(pkt) >= 8 and aid is not None and struct.unpack_from("<I", pkt, 2)[0] == aid:
@@ -1056,12 +1059,13 @@ class DmgCore(object):
                 v["src"] = new
         self.changed = True
 
-    def _tell_pos(self, key, m, x, y, warp, src=None):
-        """src = いま実際にいるマス(歩きはじめの出発点・止まった位置)。ワープの通信が来ないときの跳びの判定に使う。"""
+    def _tell_pos(self, key, m, x, y, warp, **mv):
+        """mv: src = いま実際にいるマス(歩きはじめの出発点・止まった位置)・tick = 0087 のサーバーの時刻・speed = 1マスのミリ秒・
+        how = walk/stop/slide/login。ワープの通信が来ないときの判定(map_db._warped)に使う。"""
         if self.on_pos is None:
             return
         try:
-            self.on_pos(key, self.md.name_for(key), m, x, y, warp, src)
+            self.on_pos(key, self.md.name_for(key), m, x, y, warp, **mv)
         except Exception as e:                   # 試験の機能なので、ここで落ちても被ダメの記録は止めない
             self.log("[マップDB] 位置を渡せませんでした: {}".format(e))
 
@@ -1072,13 +1076,14 @@ class DmgCore(object):
         self._move1(key, op, pkt, c)
         p = self.me.get(key)
         if p is not None and p is not mine0 and op in (0x0087, 0x0088, 0x01FF, 0x02EB):
-            src = (p[0], p[1]) if op != 0x02EB else None
-            self._tell_pos(key, c.get("map") or "", p[2], p[3], False, src)
+            how = {0x0087: "walk", 0x0088: "stop", 0x01FF: "slide"}.get(op, "login")
+            self._tell_pos(key, c.get("map") or "", p[2], p[3], False, src=(p[0], p[1]) if how != "login" else None,
+                           tick=p[4] if how == "walk" else None, speed=self.speed.get(key), how=how)
 
     def _move1(self, key, op, pkt, c):
         if op == 0x0087 and len(pkt) >= 12:              # 自分が歩きはじめた
             x0, y0, x1, y1 = _movedata(pkt[6:12])
-            self.me[key] = [x0, y0, x1, y1, struct.unpack_from("<I", pkt, 2)[0], SELF_SPEED]
+            self.me[key] = [x0, y0, x1, y1, struct.unpack_from("<I", pkt, 2)[0], self.speed.get(key) or SELF_SPEED]
         elif op in (0x0088, 0x01FF) and len(pkt) >= 10:   # 止まった・飛ばされた
             aid, x, y = struct.unpack_from("<IHH", pkt, 2)
             p = [x, y, x, y, 0, 0]

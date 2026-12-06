@@ -21,7 +21,13 @@ import md_pack
 MD_WAIT = 20          # MD の名前(02CD)を待つ秒数。届かなければ最初のマップ名で表を分ける
 FLUSH_SEC = 10
 HIT_KEEP_DAYS = 120
-JUMP = 8              # 同じマップで、いまいる所(歩きはじめの位置)が前の道(出発点と行き先を結んだ線)から何マスより遠ければワープとみなすか(ワープの通信が来ない MD 用。壁を回る道は線から少しずれるので余裕をみる)
+# ワープの通信が来ない MD(1マップの中をワープで区切る所)用: 歩きの通信(0087 の出発点・行き先・サーバーの時刻)から
+# 「いまいるはずの所」を出し、そこにいなければワープとみなす。
+WALK_MS = 150         # 歩く速さが分からないときの 1マスの時間(ミリ秒)
+CURVE = 1.3           # 着いたはずの時間の余裕(壁を回る道は線より長い。遅くなる状態異常は 00B0 変数0 の速さで見る)
+SLACK_MS = 300
+OFF = 3               # 歩いている途中のクリックで、前の道(まっすぐの線・ななめ先の道)からこのマスより遠ければワープ
+FAST = 0.6            # 速くなる支援の分(分かっている速さの 1/0.6 倍までは歩ける)
 LOG_MAX = 3           # 1回の中で「ワープを受け取った・跳んだ」を動作ログに出す回数
 
 SCHEMA = """
@@ -37,6 +43,53 @@ CREATE TABLE IF NOT EXISTS ails(md TEXT, rid TEXT, t INTEGER, char TEXT, ail TEX
 CREATE TABLE IF NOT EXISTS runs(md TEXT, t0 INTEGER, t1 INTEGER, char TEXT, pts INTEGER, ok INTEGER, multi INTEGER,
                                 bad INTEGER, unknown INTEGER, rooms INTEGER, new_rooms INTEGER);
 """
+
+
+def _cheb(a, b):
+    return max(abs(a[0] - b[0]), abs(a[1] - b[1]))
+
+
+def _rpath(S, D):
+    """RO の歩き方の道(障害物がなければ、ななめに進んでから縦か横にまっすぐ)。"""
+    x, y = S
+    out = [(x, y)]
+    while (x, y) != tuple(D):
+        x += (D[0] > x) - (D[0] < x)
+        y += (D[1] > y) - (D[1] < y)
+        out.append((x, y))
+    return out
+
+
+def _warped(w, src, tick, now, how):
+    """ワープの通信なしで動いたか。w = 前の歩き {s, d, tick, t, spd}(止まっていれば s == d)。
+    返す: (ワープとみなすか, 理由, マス数)。
+    - 着いたはずの時間がたっている(または止まっていた) → 行き先(止まった所)と2マス以上違えばワープ
+    - まだ歩いている途中 → 出発点から、その時間で歩ける以上に離れている・行き先を通り越して3マス以上先(出発点から行き先より2マス以上遠い)・前の道(まっすぐの線と RO のななめ先の道)から OFF マスより遠い
+    飛ばされた(01FF)は位置を直すだけ(ワープにしない)。"""
+    if w is None or src is None:
+        return False, "", 0
+    if tick is not None and w["tick"] is not None and 0 <= tick - w["tick"] < 600000:
+        dt = tick - w["tick"]                           # どちらも歩きの通信 → サーバーの時刻で比べる(通信の遅れが入らない)
+    else:
+        dt = max(0.0, (now - w["t"]) * 1000)
+    spd = max(w["spd"] or WALK_MS, 40)
+    S, D = w["s"], w["d"]
+    n, dg = _cheb(S, D), min(abs(S[0] - D[0]), abs(S[1] - D[1]))
+    if how == "slide":                                   # 飛ばされた(01FF)は位置を直すだけ
+        return False, "", 0
+    if dt >= spd * (n + 0.4 * dg) * CURVE + SLACK_MS or n == 0:
+        d = _cheb(src, D)
+        return d >= 2, "止まっているはずの所", d
+    reach = dt / (spd * FAST) + 2
+    d0 = _cheb(src, S)
+    off = min(_cheb(src, c) for c in _line(S[0], S[1], D[0], D[1]) + _rpath(S, D))
+    if d0 > reach:
+        return True, "歩ける距離より遠い", d0
+    if d0 >= n + 2 and _cheb(src, D) >= 3:
+        return True, "行き先を通り越した", _cheb(src, D)
+    if off > OFF:
+        return True, "前の道から遠い", off
+    return False, "", 0
 
 
 def _unit(md, label=""):
@@ -137,10 +190,11 @@ class MapDB(object):
                 self.log("[マップDB] 書けませんでした: {}".format(e))
 
     # ---------- 通信から(読むスレッド) ----------
-    def pos(self, key, char, m, x, y, warp, md_name="", now=None, src=None):
+    def pos(self, key, char, m, x, y, warp, md_name="", now=None, src=None, tick=None, speed=None, how=None):
         """自分の位置。warp=True はマップ移動の通信(0091/0092/0AC7。同じマップの中のワープも)。
-        src = いま実際にいるマス(歩きはじめ 0087 の出発点・止まった 0088/01FF の位置)。分かるときだけ、
-        前の道から JUMP マスより遠ければワープとみなす(同じマップの中のワープで通信が来ない MD 用)。"""
+        src = いま実際にいるマス(歩きはじめ 0087 の出発点・止まった 0088/01FF の位置)、tick = 0087 のサーバーの時刻(ミリ秒)、
+        speed = 1マスの時間(ミリ秒)、how = "walk"(0087)/"stop"(0088)/"slide"(01FF)/"login"(02EB)。
+        分かるときだけ、いるはずの所にいなければワープとみなす(同じマップの中のワープで通信が来ない MD 用。_warped)。"""
         now = now or time.time()
         with self.lock:
             r = self.runs.get(key)
@@ -165,9 +219,9 @@ class MapDB(object):
                 if md_name or now - r["t0"] > MD_WAIT:
                     self._start(r, md_name)
                 else:
-                    r["buf"].append((m, x, y, warp, src))
+                    r["buf"].append((m, x, y, warp, (src, tick, speed, how, now)))
                     return
-            self._feed(r, m, x, y, warp, src)
+            self._feed(r, m, x, y, warp, (src, tick, speed, how, now))
 
     def _start(self, r, md_name):
         md = md_name or _base_key(r["first_map"])
@@ -181,21 +235,24 @@ class MapDB(object):
         r["snap"].warps = dict(p.warps)
         r["snap"]._index = {k: set(v) for k, v in p._index.items()}
         buf, r["buf"] = r["buf"], []
-        for m, x, y, w, sr in buf:
-            self._feed(r, m, x, y, w, sr)
+        for m, x, y, w, mv in buf:
+            self._feed(r, m, x, y, w, mv)
 
-    def _feed(self, r, m, x, y, warp, src=None):
+    def _feed(self, r, m, x, y, warp, mv=None):
+        src, tick, speed, how, now = mv or (None, None, None, None, time.time())
         p = self.pack(r["md"])
         seg = r["seg"]
         jump = False
-        if not warp and src is not None and seg is not None and m == seg["map"] and r.get("path"):
-            d = min(max(abs(src[0] - a), abs(src[1] - b)) for a, b in r["path"])
-            if d > JUMP:                             # 通信は来ないのに、前の道から遠い所にいる → ワープした
-                jump = True
+        if not warp and seg is not None and m == seg["map"]:
+            jump, why, d = _warped(r.get("wk"), src, tick, now, how)
+            if jump and seg.get("rid") and seg["rid"] in p._index.get((m, int(src[0]), int(src[1])), ()):
+                jump = False                         # いまの部屋で歩いたマスのすぐ隣 = 同じ部屋(攻撃や詠唱で手前で止まった・道が曲がった)
+            if jump:                                 # 通信は来ないのに、いるはずの所にいない → ワープした
                 r["jumps"] += 1
                 if r["jumps"] <= LOG_MAX:
-                    self.log("[マップDB] {} {}: 座標が跳んだのでワープとみなしました ({},{}) → ({},{}) {}マス".format(
-                        r["md"], m, r["last"][1] if r.get("last") else "?", r["last"][2] if r.get("last") else "?", src[0], src[1], d))
+                    w = r["wk"]
+                    self.log("[マップDB] {} {}: 座標が跳んだのでワープとみなしました({}) 前の歩き ({},{})→({},{}) / いま ({},{}) {}マス".format(
+                        r["md"], m, why, w["s"][0], w["s"][1], w["d"][0], w["d"][1], src[0], src[1], d))
         elif warp and seg is not None and m == seg["map"]:
             r["warps_in"] += 1                       # 同じマップの中のワープでも 0091 などが届いた(jRO で届くかの確かめ)
             if r["warps_in"] <= LOG_MAX:
@@ -221,7 +278,11 @@ class MapDB(object):
         if start is not None:
             for ix, iy in _line(start[0], start[1], x, y)[1:-1]:
                 p.seg_add(r["seg"], ix, iy)
-        r["path"] = _line(start[0], start[1], x, y) if start is not None else [(x, y)]
+        spd = speed or (r["wk"]["spd"] if r.get("wk") else None)
+        if how == "walk" and src is not None:
+            r["wk"] = {"s": tuple(src), "d": (x, y), "tick": tick, "t": now, "spd": spd}
+        else:                                       # 止まった・飛ばされた・ワープで着いた・ログイン → その場に止まっている
+            r["wk"] = {"s": (x, y), "d": (x, y), "tick": None, "t": now, "spd": spd}
         r["last"] = (m, x, y)
         rid = p.seg_add(r["seg"], x, y)
         if rid:
