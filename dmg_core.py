@@ -743,6 +743,14 @@ class DmgCore(object):
     def _where(self, key):
         c = self.md.conn.get(key) or {}
         m = c.get("map") or ""
+        if not m and c.get("name"):        # この接続ではマップ移動の通信を見ていない → 同じキャラの別の接続で、いちばん新しく分かったマップを借りる
+            best = None
+            for o in list(self.md.conn.values()):
+                if o is not c and o.get("name") == c["name"] and o.get("map") and (best is None or o.get("map_t", 0) > best.get("map_t", 0)):
+                    best = o
+            if best is not None:
+                c = best
+                m = c["map"]
         if "@" in m:
             return c.get("md") or ("MD " + m.split("@", 1)[1])
         return ("フィールド " + m) if m else "不明"
