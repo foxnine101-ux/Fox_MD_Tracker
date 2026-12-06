@@ -1346,28 +1346,44 @@ class DmgCore(object):
         from collections import Counter
         hist = getattr(self.md, "history", []) or []
         off = self.official
-        key = (len(hist), (hist[-1].get("t") if hist else 0), len(off.maplist) if off is not None else 0)      # 履歴は300件で頭打ちになるので、最後の時刻も見る
+        key = (len(hist), (hist[-1].get("t") if hist else 0), len(off.maplist) if off is not None else 0, int(time.time() // 86400), sum(1 for h in hist[-30:] if h.get("md")))      # 履歴は300件で頭打ちになるので、最後の時刻も見る。古い記録ほど票が軽いので日が変わったら作り直す
         if getattr(self, "_pm_key", None) == key:
             return self._pm
-        jp, eng = {}, {}
+        offn = {}
+        if off is not None:
+            for f, n in off.maplist:
+                if "@" in f:
+                    offn.setdefault(f.split("@", 1)[1], Counter())[re.split(r"[ 　]", str(n), maxsplit=1)[0]] += 1
+        heads = {s: c.most_common(1)[0][0] for s, c in offn.items()}      # マップの後ろの部分 -> 公式のマップ名の頭
+        heads_all = {map_ledger.L.norm(v) for v in heads.values()}
+        now, jp, jp_n, eng = time.time(), {}, {}, {}
         for h in hist:
             md, m = h.get("md") or "", h.get("map") or ""
             if "@" not in m or not md:
                 continue
             s = m.split("@", 1)[1]
             if self._CJK.search(md):
-                jp.setdefault(s, Counter())[md] += 1
+                w = 0.5 ** (max(0.0, now - (h.get("t") or now)) / (7 * 86400))      # 古い記録ほど票を軽く(1週間で半分)
+                jp.setdefault(s, Counter())[md] += w
+                jp_n.setdefault(s, Counter())[md] += 1
             else:
                 eng.setdefault(md, Counter())[s] += 1
-        offn = {}
-        if off is not None:
-            for f, n in off.maplist:
-                if "@" in f:
-                    offn.setdefault(f.split("@", 1)[1], Counter())[re.split(r"[ 　]", str(n), 1)[0]] += 1
-        def _clear(c):     # 票が割れているもの(前の MD の名前が残ったまま別のマップに入った記録が混じる)は採用しない: 1位が3票以上かつ 3/4 以上のときだけ
-            n, t = c.most_common(1)[0][1], sum(c.values())
-            return n >= 3 and n * 4 >= t * 3
-        self._pm = ({s: c.most_common(1)[0][0] for s, c in jp.items() if _clear(c)}, eng, {s: c.most_common(1)[0][0] for s, c in offn.items()})
+
+        def _stale(s, md):      # 別のマップの公式名と同じ名前が、公式名の違うこのマップに付いている = 前の MD の名前の持ち越しの疑い(公式のマップ名にまかせる)
+            own = heads.get(s)
+            k = map_ledger.L.norm(md)
+            return bool(own) and k in heads_all and k != map_ledger.L.norm(own)
+
+        def _clear(c, raw):     # 票が割れているもの(前の MD の名前が残ったまま別のマップに入った記録が混じる)は採用しない: 1位が3回以上かつ(古さで重みをつけた票の)3/4 以上のときだけ
+            top, w = c.most_common(1)[0]
+            return raw[top] >= 3 and w * 4 >= sum(c.values()) * 3
+        learned = {}
+        for s, c in jp.items():
+            for md in [m for m in c if _stale(s, m)]:
+                del c[md]
+            if c and _clear(c, jp_n[s]):
+                learned[s] = c.most_common(1)[0][0]
+        self._pm = (learned, eng, {s: c.most_common(1)[0][0] for s, c in offn.items()})
         map_ledger.learn(self._pm[0], self._pm[2], off.maplist if off is not None else [])      # 台帳に渡す(場所の名前の整理も、ほかの機能も、同じ台帳を引く)
         self._pm_key = key
         self._canon_cache = {}

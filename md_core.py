@@ -439,6 +439,38 @@ class MDCore(object):
     def title(self, qid):
         return self.names.get(qid) or "クエスト{}".format(qid)
 
+    _QKEY = re.compile(r"[^0-9A-Za-z぀-ヿ一-鿿]")
+
+    def _md_by_quest(self, ch, name, cur, now):
+        """入場の前後60秒に付いた「…入場時間制限」のクエストと、通信で受けた MD の名前(cur)を突き合わせる。
+        MD に入ると、その MD の入場制限のクエストが付く。cur が空なら、履歴にある同じ MD の名前を1つに決まるときだけ使う。
+        cur がクエストと食い違うとき(前の MD の名前の持ち越し)は、履歴から決まればその名前・決まらなければ空にする(誤った名前を覚えさせない)。
+        クエストが無い・英語の名前・クエスト名と合う名前は cur のまま(クエストは名前の出どころにはせず、食い違いを直すためにだけ使う)。"""
+        keys = []
+        for qid, q in (ch.get("quests") or {}).items():
+            t = self.title(qid)
+            if "入場時間制限" in t and -20 <= (q.get("since") or 0) - now <= 30:      # 入場の少し前〜あとに付いたものだけ(すぐ別の MD に入り直したとき、前の MD の制限と取り違えない)
+                k = self._QKEY.sub("", t.replace("入場時間制限", ""))
+                if k:
+                    keys.append(k)
+        if not keys:
+            return cur
+        ck = self._QKEY.sub("", cur or "")
+        if cur and not re.search(r"[぀-ヿ一-鿿]", cur):
+            return cur                      # 英語の名前(security area など)はクエスト名(日本語)と突き合わせられないので触らない
+        if ck and any(k in ck or ck in k for k in keys):
+            return cur
+        cands = set()
+        for h in self.history:
+            hm = h.get("md") or ""
+            hk = self._QKEY.sub("", hm)
+            if hk and re.search(r"[぀-ヿ一-鿿]", hm) and any(k in hk for k in keys):
+                cands.add(hm)
+        new = next(iter(cands)) if len(cands) == 1 else ""
+        if new != cur:
+            self.log("[MD] {}: 入場制限のクエスト({})と MD の名前「{}」が合わないので「{}」にします".format(name, "・".join(keys), cur, new or "(不明)"))
+        return new
+
     def _handle(self, key, op, pkt):
         now = self.now()
         if op in (OP_CHARLIST, OP_CHAR_TO_MAP, OP_CHAR_TO_MAP2) and not self.is_char_conn(key):
@@ -1023,6 +1055,12 @@ class MDCore(object):
                 self._meta(qid, end - ref)
                 ch["quests"][qid] = {"end": int(end), "since": int(ref)}
                 self.log("[MD] {}: {} → {}".format(name, self.title(qid), _fmt(end)))
+                if "入場時間制限" in self.title(qid):      # 入場の記録のあとに届いた入場制限で、直前(60秒以内)の入場の MD の名前を見直す
+                    for h in reversed(self.history):
+                        if now - h.get("t", 0) > 60:
+                            break
+                        if h.get("char") == name and "@" in (h.get("map") or ""):
+                            h["md"] = self._md_by_quest(ch, name, h.get("md") or "", h.get("t") or now)
         elif kind == "del":
             qid, now = item[1], item[2]
             if "NLWD" in self.title(qid):
@@ -1040,10 +1078,11 @@ class MDCore(object):
                 self.log("[MD] {}: {} が消えました(また入れる)".format(name, self.title(qid)))
         elif kind == "enter":
             _, m, now = item
-            conn_md = ""
+            conn_md, best = "", -1
             for cc in self.conn.values():
-                if cc["name"] == name and cc["md"]:
-                    conn_md = cc["md"]
+                if cc["name"] == name and cc["md"] and cc.get("md_t", 0) >= best:      # いちばん新しく MD の名前を受けた接続のものを使う(古い接続の名前を拾わない)
+                    conn_md, best = cc["md"], cc.get("md_t", 0)
+            conn_md = self._md_by_quest(ch, name, conn_md, now)
             self.history.append({"char": name, "map": m, "md": conn_md, "t": int(now)})
             del self.history[:-HISTORY_MAX]
             self.log("[MD] {} がMDに入りました: {}".format(name, m))

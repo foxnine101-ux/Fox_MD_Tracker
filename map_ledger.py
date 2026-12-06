@@ -56,6 +56,11 @@ _CLIENT_MD = {
 }
 
 
+# 公式のマップ一覧(rotool)の名前と、15_halloween の MD 表で確かめたマップ。2026-12-06: gol1b2 が履歴で「シミュレーション戦闘」と覚えられ、
+# 利用者の確認で「生体工学研究所の記録 4th」だった。**MD の名前ではなくマップの名前**を固定する(同じマップを別の MD も使うかもしれないため。MD の名前は入場ごとに決める)。
+_MAP_FIX = {"gol1b2": "生体実験棟(4th)", "gol2b2": "死体保管所(4th)"}
+
+
 def _build():
     by_id, by_name = {}, {}
 
@@ -74,6 +79,9 @@ def _build():
         by_id.setdefault(mid, (name, "クライアント"))
         if _cnt[name] == 1:           # 同じ名前が複数の ID にあるものは、名前→ID には入れない(誤った ID を返さないため)
             by_name.setdefault(L.norm(name), (mid, "クライアント"))
+    for mid, name in _MAP_FIX.items():
+        by_id.setdefault(mid, (name, "参考"))
+        by_name.setdefault(L.norm(name), (mid, "参考"))
     for name, mid in L.INDOOR_TOWN.items():
         put(name + "室内", mid, "町の決まり")
     for name, mid in L.TOWNS.items():
