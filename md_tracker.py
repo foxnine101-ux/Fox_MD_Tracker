@@ -38,6 +38,7 @@ import guild_packet as gp   # 通信の切り分け(ギルドトラッカーと�
 import market_core          # 相場(公式ツールの露店の取引履歴。この PC だけに覚える)
 import zatta_core           # 身内の共有相場(RO相場自動記録が貯めたもの)を受け取るだけ
 import ledger_core          # 家計簿(ゼニーの増減と動いた品。この PC だけ)
+import death_probe          # 死亡の合図の調査(直近10秒の通信を、死んだかもしれないときだけ 死亡調査.txt に書く。この PC だけ)
 import md_core
 import muscle_core         # マッスルマーチ(24th)の20分サイクルと通知のタイミング
 import quest_names
@@ -48,7 +49,7 @@ try:
 except Exception:
     char_core = None
 
-VERSION = "2.58.106"
+VERSION = "2.58.107"
 try:
     from edition import DEV   # 開発版かどうか(ビルドで書きかわる)
 except Exception:
@@ -73,6 +74,7 @@ DMG_RAW_FILE = os.path.join(DATA_HOME, "被ダメ_確認用データ.json")   # 
 NAMES_CACHE = os.path.join(DATA_HOME, "quest_names_cache.json")
 LOCK_FILE = os.path.join(os.environ.get("TEMP", "/tmp"), "md_tracker.lock")
 LOG_FILE = os.path.join(DATA_HOME, "動作ログ.txt")
+DEATH_FILE = os.path.join(DATA_HOME, "死亡調査.txt")      # 死亡の合図の調査(この PC だけ・.gitignore)
 
 _print = print
 
@@ -536,6 +538,10 @@ def start_live_server(core, lock, cfg):
             if path == "/api/links" and self._local_only():
                 d = load_shared_links()
                 return self._send(200, json.dumps({"v": d.get("v"), "links": d.get("links"), "t": d.get("t")}, ensure_ascii=False), "application/json; charset=utf-8")
+            if path == "/api/death-probe" and self._local_only():      # 死んだあとに開くと、直前60秒の通信を 死亡調査.txt に書く(自動の合図が出なかったときの保険)
+                with lock:
+                    ok = bool(PROBE is not None and PROBE.dump_now("手動(/api/death-probe)"))
+                return self._send(200, json.dumps({"ok": ok, "file": os.path.basename(DEATH_FILE)}, ensure_ascii=False), "application/json; charset=utf-8")
             if path == "/api/license" and self._local_only():
                 return self._send(200, json.dumps(LIC.status() if LIC else {"state": "off"}, ensure_ascii=False), "application/json; charset=utf-8")
             if path == "/api/data":
@@ -1416,6 +1422,11 @@ class _Scanner(gp.StreamScanner):
                 except Exception:
                     pass
             c = self.core.conn.get(self.key)
+            if PROBE is not None:
+                try:
+                    PROBE.feed(self.key, pkt, c.get("name") if c else None, c.get("aid") if c else None)
+                except Exception:
+                    pass
             if c and c.get("name"):
                 SERVERS.note_char(self.key, c["name"])   # このサーバーで遊んだキャラ(設定で見分ける用)
 
@@ -1466,6 +1477,7 @@ CHARS = None   # char_core.CharCore (あれば)
 MARKET = None  # market_core.Market
 SHARED = None  # zatta_core.Shared(身内の共有相場)
 LEDGER = None  # ledger_core.Ledger(家計簿)
+PROBE = None   # death_probe.DeathProbe(死亡の合図の調査)
 
 
 def market_brief():
@@ -2156,6 +2168,12 @@ def main():
     except Exception as e:
         print("[利用キー] 使えません:", e)
         LIC = None
+    global PROBE
+    try:
+        PROBE = death_probe.DeathProbe(DEATH_FILE, log=print)
+    except Exception as e:
+        print("[死亡調査] 使えません:", e)
+        PROBE = None
     global LEDGER
     try:
         LEDGER = ledger_core.Ledger(LEDGER_FILE, chars=CHARS, md=core, log=print)
@@ -2432,6 +2450,9 @@ def run_loop(core, lock, cfg, stop):
                 last_prune = time.time()
                 with lock:
                     prune_equip_history()
+            if PROBE is not None:
+                with lock:
+                    PROBE.flush_due()
             if DMG is not None and DMG.changed and time.time() - last_dmg_save > 30:
                 with lock:
                     DMG.changed = False
