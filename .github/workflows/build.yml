@@ -53,7 +53,7 @@ jobs:
             --add-data "tray.png;." --add-data "icon.ico;." --add-data "skill_names.json;." --add-data "skill_tree.json;." --add-data "skill_info.json;." --add-data "gear_info.json;." --add-data "mob_info.json;." --add-data "mob_ids.json;." --add-data "skill_hits.json;." --add-data "skill_counter.json;." --add-data "ail_counter.json;." --add-data "item_names_fix.json;." --add-data "calc_data.json;." --add-data "item_link.json;." --add-data "lantern_seed.bin;." --add-data "option_names.json;." --add-data "screen_loc.json;." `
             --hidden-import edition `
             --hidden-import scapy.all --collect-submodules scapy --hidden-import pystray._win32 `
-            --collect-all webview --collect-data certifi --hidden-import certifi --hidden-import netutil --hidden-import clr md_tracker.py
+            --collect-all webview --collect-data certifi --hidden-import certifi --hidden-import netutil --hidden-import update_sign --hidden-import clr md_tracker.py
           New-Item -ItemType Directory -Force pkg\Fox_MD_Tracker | Out-Null
           Copy-Item dist\Fox_MD_Tracker.exe pkg\Fox_MD_Tracker\
           Copy-Item はじめに_配布版.txt pkg\Fox_MD_Tracker\はじめに.txt
@@ -71,7 +71,7 @@ jobs:
             --add-data "tray.png;." --add-data "icon.ico;." --add-data "skill_names.json;." --add-data "skill_tree.json;." --add-data "skill_info.json;." --add-data "gear_info.json;." --add-data "mob_info.json;." --add-data "mob_ids.json;." --add-data "skill_hits.json;." --add-data "skill_counter.json;." --add-data "ail_counter.json;." --add-data "item_names_fix.json;." --add-data "calc_data.json;." --add-data "item_link.json;." --add-data "lantern_seed.bin;." --add-data "option_names.json;." --add-data "screen_loc.json;." `
             --hidden-import edition `
             --hidden-import scapy.all --collect-submodules scapy --hidden-import pystray._win32 `
-            --collect-all webview --collect-data certifi --hidden-import certifi --hidden-import netutil --hidden-import clr md_tracker.py
+            --collect-all webview --collect-data certifi --hidden-import certifi --hidden-import netutil --hidden-import update_sign --hidden-import clr md_tracker.py
 
       - name: 開発版を Artifacts に置く
         uses: actions/upload-artifact@v4
@@ -88,3 +88,4 @@ jobs:
         run: |
           $v = "${{ steps.v.outputs.version }}"
           gh release create "v$v" dist\Fox_MD_Tracker.exe dist\MDTracker.exe Fox_MD_Tracker.zip --title "v$v" --notes-file release_notes.md
+          # 署名(.sig)はここでは作らない。秘密の鍵は GitHub に置かず、Fox の PC で tools/sign_release.py が後から足す

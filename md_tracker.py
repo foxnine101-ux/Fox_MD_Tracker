@@ -519,9 +519,22 @@ def start_live_server(core, lock, cfg):
                 return self._send(200, f.read(), ctype)
 
         def _local_only(self):
-            """ほかのサイトから勝手に書き換えられないように(この PC のページからだけ受け付ける)"""
+            """ほかのサイトから勝手に書き換えられないように(この PC のページからだけ受け付ける)。
+            Origin が "null"(中身の見えない枠・データ URL など、出どころを隠したページ)は通さない。
+            このアプリの窓(127.0.0.1:8788)は同じ出どころなので、Origin は無いか http://127.0.0.1:8788 になる。"""
+            if self.headers.get("Sec-Fetch-Site") in ("cross-site", "same-site"):     # ブラウザが「よそのサイトから」と教えてくれたとき
+                return False
             o = self.headers.get("Origin")
-            return o in (None, "", "null") or o.rstrip("/") in ("http://127.0.0.1:%d" % LIVE_PORT, "http://localhost:%d" % LIVE_PORT)
+            return o in (None, "") or o.rstrip("/") in ("http://127.0.0.1:%d" % LIVE_PORT, "http://localhost:%d" % LIVE_PORT)
+
+        def _host_ok(self):
+            """宛先の名前(Host)がこの PC の住所かどうか。
+            悪いサイトが自分のドメインを 127.0.0.1 に向け直す手口(DNS リバインディング)だと Host がそのドメインになるので断る。"""
+            h = (self.headers.get("Host") or "").strip().lower()
+            return h in ("127.0.0.1:%d" % LIVE_PORT, "localhost:%d" % LIVE_PORT)
+
+        def _bad_host(self):
+            return self._send(403, "forbidden (host)", "text/plain")
 
         def _settings(self):
             try:
@@ -531,6 +544,8 @@ def start_live_server(core, lock, cfg):
                 return {}
 
         def do_GET(self):
+            if not self._host_ok():
+                return self._bad_host()
             path = self.path.split("?")[0]
             if path in ("/", "/index.html", "/app.html"):
                 return self._file("app.html", "text/html; charset=utf-8")
@@ -756,6 +771,8 @@ def start_live_server(core, lock, cfg):
             return self._send(404, "not found", "text/plain")
 
         def do_POST(self):
+            if not self._host_ok():
+                return self._bad_host()
             if self.path.startswith("/api/update") and self._local_only():
                 if UPD is None:
                     return self._send(400, "off", "text/plain")
@@ -1140,6 +1157,8 @@ def start_live_server(core, lock, cfg):
             return self._send(200, '{"ok":true}', "application/json")
 
         def do_DELETE(self):
+            if not self._host_ok():
+                return self._bad_host()
             if self.path.startswith("/api/dmg") and self._local_only():
                 from urllib.parse import urlparse, parse_qs
                 who = (parse_qs(urlparse(self.path).query).get("char") or [""])[0]

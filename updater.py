@@ -8,6 +8,8 @@
       1) Fox_MD_Tracker.new.exe にダウンロード
       2) 小さいバッチ(Fox_MD_Tracker_update.bat)を黒い画面なしで起動して、このアプリを終了
       3) バッチが exe を入れ替えて、新しい exe を起動する
+  - 入れ替える前に「署名」(update_sign.py)を確かめる。アプリに公開の鍵が入っている版では、
+    リリースに <exe の名前>.sig が無い・合わないときは入れ替えない(偽物の exe を入れないため)
   - exe で動いているとき(PyInstaller)だけ使える。python で直接動かしているときは確認だけ。
 """
 import json
@@ -20,11 +22,13 @@ import time
 import urllib.request
 
 import netutil
+import update_sign
 
 DEFAULT_REPO = "foxnine101-ux/Fox_MD_Tracker"
 ASSET_NAME = "Fox_MD_Tracker.exe"
 ASSET_OLD = "MDTracker.exe"   # 改名前の名前(古い版のリリース用)
 CHECK_EVERY = 6 * 3600
+SIG_MAX = 64 * 1024           # 署名ファイルの大きさの上限(ふつうは 400 バイトくらい)
 
 
 def vtuple(v):
@@ -113,11 +117,19 @@ class Updater(object):
             assets = rel.get("assets", [])
             asset = next((a for a in assets if a.get("name") == ASSET_NAME), None) or \
                 next((a for a in assets if a.get("name") == ASSET_OLD), None)
+            sig = asset and next((a for a in assets if a.get("name") == asset.get("name") + ".sig"), None)
             info = {"version": ver.lstrip("vV"), "notes": (rel.get("body") or "")[:2000],
                     "page": rel.get("html_url"), "url": asset and asset.get("browser_download_url"),
-                    "size": asset and asset.get("size")}
+                    "size": asset and asset.get("size"), "asset": asset and asset.get("name"),
+                    "sig_url": sig and sig.get("browser_download_url")}
             self.last_check = time.time()
-            if vtuple(info["version"]) > vtuple(self.version) and info["url"]:
+            newer = vtuple(info["version"]) > vtuple(self.version) and info["url"]
+            if newer and update_sign.enforced() and not info["sig_url"]:
+                # 署名の無い版は知らせない(リリース直後で署名がまだ置かれていないこともある → 次の確認で見る)
+                if self.latest is None or self.latest.get("version") != info["version"]:
+                    self.log("[アップデート] v{} は署名がまだ無いので、置かれるまで待ちます".format(info["version"]))
+                self.latest, self.state = info, "none"
+            elif newer:
                 was = self.latest and self.latest.get("version")
                 self.latest, self.state = info, "available"
                 if was != info["version"]:
@@ -158,6 +170,25 @@ class Updater(object):
         threading.Thread(target=self._install, args=(quit_app,), daemon=True).start()
         return self.status()
 
+    def _check_signature(self, path):
+        """ダウンロードした exe の署名を確かめる。合わなければ ValueError(呼び出し元が exe を消す)。
+        公開の鍵が入っていない版(署名を使い始める前)は、今までどおり確かめない。"""
+        if not update_sign.enforced():
+            return
+        sig_url = self.latest.get("sig_url")
+        if not sig_url:
+            raise ValueError("署名ファイルが無いので入れ替えません")
+        req = urllib.request.Request(sig_url, headers={"User-Agent": "Fox_MD_Tracker/" + self.version})
+        with urllib.request.urlopen(req, timeout=30, context=netutil.CTX) as r:
+            raw = r.read(SIG_MAX + 1)
+        if len(raw) > SIG_MAX:
+            raise ValueError("署名ファイルが大きすぎます")
+        ok, why = update_sign.check_sig(raw.decode("utf-8", "replace"), self.latest.get("asset") or "",
+                                        self.latest.get("version") or "", update_sign.sha256_file(path))
+        if not ok:
+            raise ValueError("署名を確かめられませんでした({})".format(why))
+        self.log("[アップデート] 署名を確かめました(本物の exe です)")
+
     def _install(self, quit_app):
         exe = os.path.abspath(sys.executable)
         new = os.path.join(self.folder, "Fox_MD_Tracker.new.exe")
@@ -180,6 +211,7 @@ class Updater(object):
             with open(new, "rb") as f:
                 if f.read(2) != b"MZ":
                     raise ValueError("exe ではないファイルでした")
+            self._check_signature(new)
             bat = os.path.join(self.folder, "Fox_MD_Tracker_update.bat")
             log = os.path.join(self.folder, "アップデートログ.txt")
             pids = [os.getpid()]
