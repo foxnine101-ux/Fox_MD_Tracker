@@ -62,3 +62,6 @@ tools/dp_cache/
 *.sigkey
 死亡調査.txt
 死亡調査.txt.1
+MDマップ.db
+MDマップ.db-journal
+階の表_*.json
