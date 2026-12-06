@@ -450,10 +450,10 @@ class Official(object):
             return
         with self.lock:
             have = [self.mobs[a] for a in self._index().get(n, [])]
-        if have and all(r.get("d") for r in have):
+        if have and not any(self._need_detail(a) for a in self._index().get(n, [])):
             return
         if have:
-            for a in [a for a in self._index().get(n, []) if not self.mobs[a].get("d")]:
+            for a in [a for a in self._index().get(n, []) if self._need_detail(a)]:
                 self.fetch_detail(a)
             return
         if self._recent_miss(name):
@@ -519,6 +519,16 @@ class Official(object):
         t = self.misses.get(name)
         return t is not None and self._clock() - t < MISS_KEEP
 
+    def _need_detail(self, aegis):
+        """詳細をこれから取る必要があるか。取れなかったもの(d=0)は MISS_KEEP たつまで取り直さない(毎回同じ所に聞き続けない)。"""
+        r = self.mobs.get(aegis) or {}
+        d = r.get("d")
+        if d:
+            return False
+        if d == 0:
+            return self._clock() - (r.get("t") or 0) >= MISS_KEEP
+        return True
+
     def _recent_item_miss(self, iid):
         t = self.item_misses.get(str(iid))
         return t is not None and self._clock() - t < MISS_KEEP
@@ -534,7 +544,7 @@ class Official(object):
             for name in wanted.get("names") or []:
                 have = self._index().get(norm(name))
                 if have:
-                    n += sum(1 for a in have if not self.mobs[a].get("d"))
+                    n += sum(1 for a in have if self._need_detail(a))
                 elif not self._recent_miss(name):
                     n += 1
         return n
@@ -570,7 +580,7 @@ class Official(object):
                     if len(self.monsters_on(md, sufs)) > SMALL_MAP:
                         break
                     for a in ids:
-                        if not (self.mobs.get(a) or {}).get("d"):
+                        if self._need_detail(a):
                             self.fetch_detail(a, {"jname": jn})
             res = "done"
         except Stop as e:
@@ -753,7 +763,7 @@ class Official(object):
                 if any(mf not in self.maps for mf in self.map_files_for(md, suf)):
                     return True
             mons = self.monsters_on(md, sufs)
-            if 0 < len(mons) <= SMALL_MAP and any(not (self.mobs.get(a) or {}).get("d") for ids in mons.values() for a in ids):
+            if 0 < len(mons) <= SMALL_MAP and any(self._need_detail(a) for ids in mons.values() for a in ids):
                 return True
         return False
 
