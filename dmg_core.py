@@ -1056,11 +1056,12 @@ class DmgCore(object):
                 v["src"] = new
         self.changed = True
 
-    def _tell_pos(self, key, m, x, y, warp):
+    def _tell_pos(self, key, m, x, y, warp, src=None):
+        """src = いま実際にいるマス(歩きはじめの出発点・止まった位置)。ワープの通信が来ないときの跳びの判定に使う。"""
         if self.on_pos is None:
             return
         try:
-            self.on_pos(key, self.md.name_for(key), m, x, y, warp)
+            self.on_pos(key, self.md.name_for(key), m, x, y, warp, src)
         except Exception as e:                   # 試験の機能なので、ここで落ちても被ダメの記録は止めない
             self.log("[マップDB] 位置を渡せませんでした: {}".format(e))
 
@@ -1071,7 +1072,8 @@ class DmgCore(object):
         self._move1(key, op, pkt, c)
         p = self.me.get(key)
         if p is not None and p is not mine0 and op in (0x0087, 0x0088, 0x01FF, 0x02EB):
-            self._tell_pos(key, c.get("map") or "", p[2], p[3], False)
+            src = (p[0], p[1]) if op != 0x02EB else None
+            self._tell_pos(key, c.get("map") or "", p[2], p[3], False, src)
 
     def _move1(self, key, op, pkt, c):
         if op == 0x0087 and len(pkt) >= 12:              # 自分が歩きはじめた

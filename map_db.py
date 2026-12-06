@@ -21,6 +21,8 @@ import md_pack
 MD_WAIT = 20          # MD の名前(02CD)を待つ秒数。届かなければ最初のマップ名で表を分ける
 FLUSH_SEC = 10
 HIT_KEEP_DAYS = 120
+JUMP = 8              # 同じマップで、いまいる所(歩きはじめの位置)が前の道(出発点と行き先を結んだ線)から何マスより遠ければワープとみなすか(ワープの通信が来ない MD 用。壁を回る道は線から少しずれるので余裕をみる)
+LOG_MAX = 3           # 1回の中で「ワープを受け取った・跳んだ」を動作ログに出す回数
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS packs(md TEXT PRIMARY KEY, label TEXT, entry TEXT, seq INTEGER, updated INTEGER);
@@ -35,6 +37,11 @@ CREATE TABLE IF NOT EXISTS ails(md TEXT, rid TEXT, t INTEGER, char TEXT, ail TEX
 CREATE TABLE IF NOT EXISTS runs(md TEXT, t0 INTEGER, t1 INTEGER, char TEXT, pts INTEGER, ok INTEGER, multi INTEGER,
                                 bad INTEGER, unknown INTEGER, rooms INTEGER, new_rooms INTEGER);
 """
+
+
+def _unit(md, label=""):
+    """表の区切りの呼び方: 塔(タワー)は「階」、それ以外(1マップをワープで区切る MD・古城など)は「区画」。"""
+    return "階" if re.search("塔|タワー|tower", (md or "") + (label or ""), re.I) else "区画"
 
 
 def _base_key(m):
@@ -130,8 +137,10 @@ class MapDB(object):
                 self.log("[マップDB] 書けませんでした: {}".format(e))
 
     # ---------- 通信から(読むスレッド) ----------
-    def pos(self, key, char, m, x, y, warp, md_name="", now=None):
-        """自分の位置。warp=True はマップ移動の通信(0091/0092/0AC7。同じマップの中のワープも)。"""
+    def pos(self, key, char, m, x, y, warp, md_name="", now=None, src=None):
+        """自分の位置。warp=True はマップ移動の通信(0091/0092/0AC7。同じマップの中のワープも)。
+        src = いま実際にいるマス(歩きはじめ 0087 の出発点・止まった 0088/01FF の位置)。分かるときだけ、
+        前の道から JUMP マスより遠ければワープとみなす(同じマップの中のワープで通信が来ない MD 用)。"""
         now = now or time.time()
         with self.lock:
             r = self.runs.get(key)
@@ -150,15 +159,15 @@ class MapDB(object):
                 r = self.runs[key] = {"char": char, "t0": now, "first_map": m, "md": None, "buf": [],
                                       "entered": bool(warp), "seg": None, "prev": None, "rid": None,
                                       "state": None, "snap": None, "pts": 0, "ok": 0, "multi": 0, "bad": 0, "unk": 0,
-                                      "rooms": set(), "new": 0}
+                                      "rooms": set(), "new": 0, "jumps": 0, "warps_in": 0}
             r["t"] = now
             if r["md"] is None:
                 if md_name or now - r["t0"] > MD_WAIT:
                     self._start(r, md_name)
                 else:
-                    r["buf"].append((m, x, y, warp))
+                    r["buf"].append((m, x, y, warp, src))
                     return
-            self._feed(r, m, x, y, warp)
+            self._feed(r, m, x, y, warp, src)
 
     def _start(self, r, md_name):
         md = md_name or _base_key(r["first_map"])
@@ -172,21 +181,47 @@ class MapDB(object):
         r["snap"].warps = dict(p.warps)
         r["snap"]._index = {k: set(v) for k, v in p._index.items()}
         buf, r["buf"] = r["buf"], []
-        for m, x, y, w in buf:
-            self._feed(r, m, x, y, w)
+        for m, x, y, w, sr in buf:
+            self._feed(r, m, x, y, w, sr)
 
-    def _feed(self, r, m, x, y, warp):
+    def _feed(self, r, m, x, y, warp, src=None):
         p = self.pack(r["md"])
-        if r["seg"] is None or warp or m != r["seg"]["map"]:
-            first = r["entered"] and r["seg"] is None
-            if r["seg"] is not None and r["seg"]["rid"]:
-                r["prev"] = r["seg"]["rid"]          # 短すぎて部屋にしなかった区切りは飛ばして、その前の部屋からのワープにする
-            r["seg"] = p.seg_begin(m, x, y, r["prev"], first)
-            warp = r["seg"] is not None
+        seg = r["seg"]
+        jump = False
+        if not warp and src is not None and seg is not None and m == seg["map"] and r.get("path"):
+            d = min(max(abs(src[0] - a), abs(src[1] - b)) for a, b in r["path"])
+            if d > JUMP:                             # 通信は来ないのに、前の道から遠い所にいる → ワープした
+                jump = True
+                r["jumps"] += 1
+                if r["jumps"] <= LOG_MAX:
+                    self.log("[マップDB] {} {}: 座標が跳んだのでワープとみなしました ({},{}) → ({},{}) {}マス".format(
+                        r["md"], m, r["last"][1] if r.get("last") else "?", r["last"][2] if r.get("last") else "?", src[0], src[1], d))
+        elif warp and seg is not None and m == seg["map"]:
+            r["warps_in"] += 1                       # 同じマップの中のワープでも 0091 などが届いた(jRO で届くかの確かめ)
+            if r["warps_in"] <= LOG_MAX:
+                self.log("[マップDB] {} {}: 同じマップの中のワープの通信を受け取りました → ({},{})".format(r["md"], m, x, y))
+        ax, ay = src if jump else (x, y)            # 跳んだときは、着いたのは歩きはじめの位置
+        new = seg is None or warp or jump or m != seg["map"]
+        if new:
+            first = r["entered"] and seg is None
+            if seg is not None and seg["rid"]:
+                r["prev"] = seg["rid"]               # 短すぎて部屋にしなかった区切りは飛ばして、その前の部屋からのワープにする
+            r["seg"] = p.seg_begin(m, ax, ay, r["prev"], first)
+            if jump:
+                p.seg_add(r["seg"], ax, ay)
         last = r.get("last")
-        if not warp and last and last[0] == m:          # 歩きの通信は行き先だけなので、前の点からまっすぐの線で間のマスも足す(実際の道は少し曲がる)
-            for ix, iy in _line(last[1], last[2], x, y)[1:-1]:
+        if new and not jump:
+            start = None                             # ワープで着いた点そのもの
+        elif src is not None:
+            start = src                              # 歩きはじめの位置が分かる → そこから行き先まで
+        elif last and last[0] == m:
+            start = (last[1], last[2])               # 歩きの通信は行き先だけなので、前の点からまっすぐの線で間のマスも足す(実際の道は少し曲がる)
+        else:
+            start = None
+        if start is not None:
+            for ix, iy in _line(start[0], start[1], x, y)[1:-1]:
                 p.seg_add(r["seg"], ix, iy)
+        r["path"] = _line(start[0], start[1], x, y) if start is not None else [(x, y)]
         r["last"] = (m, x, y)
         rid = p.seg_add(r["seg"], x, y)
         if rid:
@@ -195,7 +230,9 @@ class MapDB(object):
             self.dirty.add(r["md"])
         s = r["snap"]
         if s is not None and s.rooms:
-            r["state"] = s.step(r["state"], x, y, bool(warp), True)
+            if jump:
+                r["state"] = s.step(r["state"], ax, ay, True, True)
+            r["state"] = s.step(r["state"], x, y, bool(new and not jump), True)
             if rid and rid in s.rooms:
                 r["pts"] += 1
                 st = r["state"] or set()
@@ -253,7 +290,8 @@ class MapDB(object):
                             "guess": st[:4], "guess_n": len(st),
                             "guess_floor": sorted({p.rooms[g]["floor"] for g in st if g in p.rooms and p.rooms[g]["floor"]})[:4],
                             "test": {"n": r["pts"], "ok": r["ok"], "multi": r["multi"], "bad": r["bad"], "unk": r["unk"]},
-                            "rooms": len(p.rooms), "deep": max([x["floor"] or 0 for x in p.rooms.values()] or [0])})
+                            "rooms": len(p.rooms), "deep": max([x["floor"] or 0 for x in p.rooms.values()] or [0]),
+                            "unit": _unit(r["md"], self.labels.get(r["md"], "")), "jumps": r.get("jumps", 0), "warps_in": r.get("warps_in", 0)})
         return out
 
     def md_list(self):
@@ -302,7 +340,7 @@ class MapDB(object):
         for f in floors.values():
             f["dmg"].sort(key=lambda d: -d["sum"])
         rows = sorted(floors.values(), key=lambda f: (f["floor"] is None, f["floor"] or 0, f["rid"]))
-        return {"md": md, "label": self.labels.get(md, ""), "entry": p.entry, "rooms": rows, "runs": runs,
+        return {"md": md, "label": self.labels.get(md, ""), "unit": _unit(md, self.labels.get(md, "")), "entry": p.entry, "rooms": rows, "runs": runs,
                 "warps": len(p.warps), "deep": max([r["floor"] or 0 for r in rows] or [0])}
 
     def export(self, md):

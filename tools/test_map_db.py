@@ -4,7 +4,8 @@
   1回目 → 表ができる(部屋 25・いちばん奥 25 階)。
   2回目 → 部屋が決まるたびに「いま○階」が正しい。座標だけの試験もほぼ当たる。
   被ダメ・状態異常がその階に付く / 閉じて開き直しても同じ / 書き出しにキャラ名・被ダメが入らない /
-  dmg_core の通信(0091 マップ移動・0087 歩き)から流しても同じように覚える / MD の名前があとから届いても同じ表に入る。
+  dmg_core の通信(0091 マップ移動・0087 歩き)から流しても同じように覚える / MD の名前があとから届いても同じ表に入る /
+  ワープの通信が来ない MD(1マップをワープで区切る所)でも、歩きはじめの位置の跳びで区切って同じ表ができ、2回目に区画が当たる。
 """
 import os
 import random
@@ -155,7 +156,7 @@ try:
     db3 = map_db.MapDB(os.path.join(tmp, "b.db"))
     fm = FakeMD()
     d = dmg_core.DmgCore(fm, {})
-    d.on_pos = lambda key, char, m, x, y, warp: db3.pos(key, char, m, x, y, warp, fm.conn[key]["md"])
+    d.on_pos = lambda key, char, m, x, y, warp, src=None: db3.pos(key, char, m, x, y, warp, fm.conn[key]["md"], src=src)
 
     def mv(x0, y0, x1, y1):
         b = bytes([x0 >> 2, ((x0 & 3) << 6) | (y0 >> 4), ((y0 & 15) << 4) | (x1 >> 6), ((x1 & 63) << 2) | (y1 >> 8), y1 & 255, 0x88])
@@ -172,9 +173,59 @@ try:
             d.feed("k", mv(cur[0], cur[1], x, y))
         cur = (x, y)
     n = db3.now_view()[0]
+    db3_unit = n.get("unit")
+    check("同じマップの中のワープの通信(0091)を数えて、跳びとは数えない", n.get("warps_in", 0) >= 5 and n.get("jumps") == 0,
+          "通信 %s・跳び %s" % (n.get("warps_in"), n.get("jumps")))
     check("通信(0091・0087)から流しても部屋と階ができる", n.get("rooms", 0) >= 5 and n.get("floor") and n["floor"] >= 5,
           "部屋 %s・階 %s" % (n.get("rooms"), n.get("floor")))
     db3.close()
+
+    # ワープの通信が来ない MD(1マップの中をワープで区切る・ghc4th のような所): 座標の跳びでワープとみなす
+    MD2 = "魔法大会(試験)"
+    db4 = map_db.MapDB(os.path.join(tmp, "c.db"))
+    fm2 = FakeMD()
+    fm2.conn["k"]["md"] = MD2
+    d2 = dmg_core.DmgCore(fm2, {})
+    d2.on_pos = lambda key, char, m, x, y, warp, src=None: db4.pos(key, char, m, x, y, warp, fm2.conn[key]["md"], src=src)
+
+    def stop(x, y):
+        return struct.pack("<HIHH", 0x0088, 1, x, y)
+
+    def run_silent(seed, use_stop):
+        """入るときだけ 0091。部屋から部屋へのワープは通信なし(次の歩きの出発点が着いたマス)。use_stop なら着いたとき 0088 も来る。"""
+        cur, right, wrong = None, 0, 0
+        for i, (fl, x, y, w) in enumerate(climb(random.Random(seed))):
+            if w and i == 0:
+                d2.feed("k", warp(x, y))
+            elif w:
+                if use_stop:
+                    d2.feed("k", stop(x, y))
+            else:
+                d2.feed("k", mv(cur[0], cur[1], x, y))
+            cur = (x, y)
+            if not w:
+                n = db4.now_view()[0]
+                if n.get("floor"):
+                    if n["floor"] == fl:
+                        right += 1
+                    else:
+                        wrong += 1
+        n = db4.now_view()[0]
+        d2.feed("k", struct.pack("<H16sHH", 0x0091, b"prontera.gat", 150, 150))   # MD を出る → 回の終わり
+        return n, right, wrong
+
+    n1, _, _ = run_silent(21, False)
+    v4 = db4.md_view(MD2)
+    check("ワープの通信なし: 跳びで区切って部屋 25・奥 25", len(v4["rooms"]) == FLOORS and v4["deep"] == FLOORS,
+          "部屋 %d・奥 %s・跳び %s" % (len(v4["rooms"]), v4["deep"], n1.get("jumps")))
+    check("ワープの通信なし: 跳びを 24 回数えた", n1.get("jumps") == FLOORS - 1, str(n1.get("jumps")))
+    check("塔でない MD の区切りは「区画」", v4["unit"] == "区画" and db3_unit == "階", "%s / %s" % (v4["unit"], db3_unit))
+    n2, right, wrong = run_silent(22, True)
+    check("ワープの通信なし 2回目(着いたとき 0088 あり): 区画がすべて正しい", wrong == 0 and right > 100, "正 %d・誤 %d" % (right, wrong))
+    check("ワープの通信なし 2回目: 部屋が増えない", len(db4.md_view(MD2)["rooms"]) == FLOORS, str(len(db4.md_view(MD2)["rooms"])))
+    T2 = n2["test"]
+    check("ワープの通信なし 2回目: 座標だけの試験で外れ 0", T2["bad"] == 0 and T2["n"] > 0, str(T2))
+    db4.close()
 finally:
     shutil.rmtree(tmp, ignore_errors=True)
 
