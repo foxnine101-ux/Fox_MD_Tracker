@@ -1,4 +1,5 @@
-"""公開の流れを1回で: 検査 → VERSION を上げる → release_notes.md → コミット → push → GitHub Actions の成功まで待つ。
+"""公開の流れを1回で: 検査 → VERSION を上げる → release_notes.md → コミット → push → GitHub Actions の成功まで待つ
+→ できた exe に署名する(tools/sign_release.py。署名の鍵がこの PC にあるとき)。
 
 使い方:  python tools/release.py <新しい版 例 2.37.6> <コミットのメッセージ(日本語)> --notes <公開メモのファイル>
   公開メモは先頭の行が見出し(「・…（v2.37.6）」)、続きが「  - …」の箇条書き。
@@ -55,4 +56,21 @@ time.sleep(15)
 rid = run("gh", "run", "list", "--limit", "1", "--json", "databaseId", "-q", ".[0].databaseId").stdout.strip()
 r = run("gh", "run", "watch", rid, "--exit-status", check=False)
 print(run("gh", "run", "list", "--limit", "1").stdout.strip())
-sys.exit(r.returncode)
+if r.returncode:
+    sys.exit(r.returncode)
+
+# できた exe に署名する(アプリが本物の exe か確かめるため。update_sign.py)
+sys.path.insert(0, ROOT)
+import update_sign
+sys.path.insert(0, os.path.join(ROOT, "tools"))
+import sign_release
+if sign_release.load_secret() is None:
+    if update_sign.enforced():
+        sys.exit("\n!!! 署名の鍵がこの PC にありません。v%s は署名されていないので、利用者のアプリは自動アップデートしません。\n"
+                 "    鍵のある PC で  python tools/sign_release.py sign %s  を実行してください" % (a.version, a.version))
+    print("署名の鍵が無いので署名はしません(署名を使い始める前なので、今までどおり更新できます)")
+    sys.exit(0)
+s = run(sys.executable, os.path.join("tools", "sign_release.py"), "sign", a.version, check=False)
+print(s.stdout.strip(), s.stderr.strip())
+if s.returncode:
+    sys.exit("\n!!! 署名を置けませんでした。もう一度  python tools/sign_release.py sign %s  を実行してください" % a.version)
