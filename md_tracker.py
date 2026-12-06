@@ -49,7 +49,7 @@ try:
 except Exception:
     char_core = None
 
-VERSION = "2.58.110"
+VERSION = "2.58.111"
 try:
     from edition import DEV   # 開発版かどうか(ビルドで書きかわる)
 except Exception:
@@ -429,6 +429,83 @@ def build_payload(core, history=100):
 # ---------------------------------------------------------------
 LIVE_PORT = 8788
 SERVERS_FILE = os.path.join(DATA_HOME, "サーバー.json")   # 見たことのあるサーバー(キャラ選択サーバーの IP)と、そこで遊んだキャラ
+_GAT_DIRS = ["F:/Claude_Data/RO_data/data"]      # 開発者の PC だけ: 取り出したゲームの地図(.gat)の大きさを読む(読むだけ・配らない)。無ければ大きさは不明
+_GAT_SIZE = {}
+
+
+def _gat_size(name):
+    """マップ名 → [横, 縦](マスの数)。.gat が無ければ None。先頭は 'GRAT' [版2][横4][縦4]。"""
+    if name in _GAT_SIZE:
+        return _GAT_SIZE[name]
+    r = None
+    if re.match(r"^[\w@.\-]+$", name or ""):
+        for d in _GAT_DIRS:
+            try:
+                with open(os.path.join(d, name + ".gat"), "rb") as fh:
+                    h = fh.read(14)
+                if h[:4] == b"GRAT":
+                    r = list(struct.unpack_from("<II", h, 6))
+                    break
+            except OSError:
+                pass
+    _GAT_SIZE[name] = r
+    return r
+
+
+_GAT_GRID = {}
+
+
+def _gat_grid(name):
+    """マップ名 → {w, h, rle}: 通れるマス(種類 0・3)かどうかを、行(y=0 が南)を順に並べて「通れない・通れる・…」の連続の長さにしたもの。この PC の .gat だけから作る(配らない)。"""
+    if name in _GAT_GRID:
+        return _GAT_GRID[name]
+    r = None
+    if re.match(r"^[\w@.\-]+$", name or ""):
+        for d in _GAT_DIRS:
+            try:
+                with open(os.path.join(d, name + ".gat"), "rb") as fh:
+                    b = fh.read()
+            except OSError:
+                continue
+            if b[:4] != b"GRAT":
+                continue
+            w, h = struct.unpack_from("<II", b, 6)
+            if not (0 < w <= 1024 and 0 < h <= 1024) or len(b) < 14 + w * h * 20:
+                continue
+            runs, cur, n = [], False, 0
+            for i in range(w * h):
+                t = struct.unpack_from("<I", b, 14 + i * 20 + 16)[0]
+                ok = t in (0, 3)
+                if ok == cur:
+                    n += 1
+                else:
+                    runs.append(n); cur = ok; n = 1
+            runs.append(n)
+            r = {"w": w, "h": h, "rle": runs}
+            break
+    _GAT_GRID[name] = r
+    return r
+
+
+def _pos_now(core):
+    """いちばん新しくマップに入ったキャラの位置: {char, map, md, x, y, moving, live, size, t}。通信がまだなら {}。"""
+    cur = [n for n in core.currents.values() if n]
+    best = None
+    for me in (DMG.me_now() if DMG is not None else []):
+        c = core.conn.get(me["key"]) or {}
+        n, m = c.get("name"), c.get("map")
+        if not n or not m:
+            continue
+        t = c.get("map_t", 0)
+        if best is None or t >= best[0]:
+            best = (t, n, m, c, me)
+    if not best:
+        return {}
+    t, n, m, c, me = best
+    return {"char": n, "map": m, "md": c.get("md", "") if "@" in m else "", "x": me["x"], "y": me["y"], "moving": me["moving"],
+            "live": n in cur, "size": _gat_size(m), "t": int(time.time())}
+
+
 VIEW_SETTINGS_FILE = os.path.join(DATA_HOME, "表示の設定.json")   # ローカル表示の設定(MDの分類・キャラの並び など)
 
 
@@ -739,6 +816,13 @@ def start_live_server(core, lock, cfg):
                 else:                              # 取り込んだマップの中身と、読み込みの様子
                     f = (q.get("file") or [""])[0]
                     out = {"map": OFFICIAL.map_view(f) if f else None, "job": dict(OFFICIAL.map_job), "status": OFFICIAL.status()}
+                return self._send(200, json.dumps(out, ensure_ascii=False), "application/json; charset=utf-8")
+            if path == "/api/mapgrid":             # 試験: マップの通れる所の図(この PC の .gat から。配らない)
+                q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+                return self._send(200, json.dumps(_gat_grid((q.get("map") or [""])[0]) or {}, ensure_ascii=False), "application/json; charset=utf-8")
+            if path == "/api/pos":                 # 自分の位置(マップ名と座標)。古城・星座の塔・幻影・ファロスなどの細かいマップの「いま」表示と、座標キャプチャーの試験用
+                with lock:
+                    out = _pos_now(core)
                 return self._send(200, json.dumps(out, ensure_ascii=False), "application/json; charset=utf-8")
             if path == "/now.json":
                 with lock:

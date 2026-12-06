@@ -337,7 +337,7 @@ function tabResolve() {      // 見出しの「バトル」「シミュ」を押
   TAB = g.some(([x]) => x === last) ? last : g[0][0];
   store.set("md_tab", TAB);
 }
-const GEAR_TABS = [["history", "入場履歴"], ["mapview", "マップ読み込み"], ["settings", "設定"]];
+const GEAR_TABS = [["history", "入場履歴"], ["mapview", "マップ読み込み"], ["livepos", "現在位置（試験）"], ["settings", "設定"]];
 let GEAR_EVENTS = 0;      // イベントの件数(歯車のメニューに出す)
 
 // 画面の描き直しでエラーが出たとき: 古い画面が残ったまま「ツールが止まっているみたい」と出ないように、エラーの中身をその場に出して、エラーログ(exe の隣の エラーログ.txt)にも記録する
@@ -446,6 +446,7 @@ function renderNow() {
   if (TAB === "calc") return renderCalc(chars);
   if (TAB === "history") return renderHistory();
   if (TAB === "mapview") return renderMapView();
+  if (TAB === "livepos") return renderLivePos();
   if (TAB === "event") return renderEventTab(groups, chars, now);
   if (TAB === "anfancy") return void renderFancy(chars);
   if (TAB === "anprog") return void renderAnniv(chars, now);

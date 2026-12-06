@@ -107,7 +107,7 @@ function renderMapView() {
   if ($("#mapv")) { mapvCur(); if (MAPV.file) mapvPoll(); return; }          // 作ってあるときは作り直さない(画像・検索欄・読み込みの表示が消えないように)。ほかのタブから戻ったときは、現在地と読み込みの様子だけ読み直す
   $("#view").innerHTML = `<div id="mapv"><h2>マップ読み込み</h2>
     <p class="hint">RO公式ツール（rotool.gungho.jp）のマップ情報（マップ画像・マップの設定・出現モンスター）を、この PC に取り込んで見ます。サイトに負荷をかけないよう、「読み込む」を押したときだけ、1つずつ時間をあけて取ります。取り込んだ内容はこの PC の中だけに置かれます（配布・公開はしません）。</p>
-    <div class="panel" style="padding:10px"><div id="mvcur" class="muted">いまいるマップを調べています…</div>
+    <div class="panel" style="padding:10px"><label style="display:block;margin-bottom:6px" title="オンにすると、耐性タブを見ている間、いまいるマップの公式情報をまだ取り込んでいなければ1回だけ自動で読み込みます（初期はオフ）"><input type="checkbox" id="mvauto" ${mapAutoOn() ? "checked" : ""}> マップ自動読み込み（耐性タブの「いま」と連動）</label><div id="mvcur" class="muted">いまいるマップを調べています…</div>
       <div style="margin-top:8px"><input id="mvq" class="mvq" type="search" placeholder="マップ名・ファイル名で探す（例: ファロス / 星座 / 1@ct0）" style="width:min(420px,100%)"></div>
       <div id="mvres" style="margin-top:6px"></div></div>
     <div id="mvbody"></div></div>`;
@@ -117,6 +117,7 @@ function renderMapView() {
     const b = e.target.closest("[data-mvsel]"); if (b) return mapvSelect(b.dataset.mvsel);
     if (e.target.closest("#mvload")) return mapvLoad();
   };
+  $("#mvauto").onchange = () => { mapAutoToggle(); };
   mapvCur(); mapvSearch(); if (MAPV.file) mapvSelect(MAPV.file);
 }
 async function mapvCur() {

@@ -361,7 +361,8 @@ td.rzgo:hover{outline:2px solid rgba(59,91,219,.35);outline-offset:-2px}
 .rz-q{font:inherit;padding:6px 10px;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:var(--ink);width:100%;max-width:360px}
 </style>`);
 // ---------- 耐性 ----------
-let RZ = { entries: resistEntries(RESIST_DEFAULT), err: "", t: 0, src: "", q: "", focus: "" };
+let RZ = { entries: resistEntries(RESIST_DEFAULT), err: "", t: 0, src: "", q: "", focus: "", view: store.get("md_rzview") || "now" };
+const RZ_VIEWS = [["now", "いま"], ["list", "MD一覧"], ["real", "実測"]];      // 耐性タブの中の画面(見た目だけの切りかえ。goResist/goMatrix の入口は変えない)
 let MX_FOCUS = "", MX_LOCK = "", GRID_CLICK = null;
 // ページのどこをクリックしても受け取る(表の外のクリックで固定を解除するため)
 document.addEventListener("click", (ev) => {
@@ -399,23 +400,49 @@ async function loadResistSheet(force) {
 }
 function renderResist(chars, now) {
   loadResistSheet();
+  if (RZ.focus) RZ.view = "list";                    // goResist から来たときは MD一覧 のそのカードへ
+  if (!RZ_VIEWS.some(([k]) => k === RZ.view)) RZ.view = "now";
+  const bar = `<div class="opts rz-sub">${RZ_VIEWS.map(([k, l]) => `<button class="${RZ.view === k ? "on" : "ghost"}" data-rzv="${k}">${l}</button>`).join(" ")}</div>`;
+  const body = RZ.view === "list" ? resistListHtml() : RZ.view === "real" ? renderResistReal(chars) : resistNowHtml(chars, now);
+  $("#view").innerHTML = bar + body + (RZ.err ? `<div class="err" style="margin:10px 0">${esc(RZ.err)}</div>` : "");
+  $("#view").onclick = (ev) => {
+    const v = ev.target.closest("[data-rzv]"); if (v) { RZ.view = v.dataset.rzv; store.set("md_rzview", RZ.view); return render(); }
+    const g = ev.target.closest("[data-rzgo]"); if (g) { MAPV.file = g.dataset.rzgo; TAB = "mapview"; store.set("md_tab", TAB); return render(); }
+    if (ev.target.closest("a") || ev.target.closest("summary")) return;
+    const card = ev.target.closest("[data-rz]");
+    if (card && !goMatrix(card.dataset.rz)) {
+      card.classList.add("rz-flash"); setTimeout(() => card.classList.remove("rz-flash"), 1500);
+      card.title = "このMDはマトリクスにありません（まだCTの記録がないMD）";
+    }
+  };
+  if (RZ.view === "now") rzMapStart();
+  if (RZ.view === "list") resistListInit(chars);
+  if (RZ.view === "real") { const q = $("#rzq"); if (q) q.oninput = (e) => { RZ.qr = e.target.value; const pos = e.target.selectionStart; render(); const n = $("#rzq"); if (n) { n.focus(); n.setSelectionRange(pos, pos); } }; }
+}
+// 「いま」: MDにいるキャラの必要耐性(シート) + いまいるマップの公式情報 + このマップで実際に受けた攻撃(実測)
+function resistNowHtml(chars, now) {
   const at = chars.map((c) => [c, (DATA.chars[c] || {}).at]).filter(([, a]) => a && now - a.t < 6 * 3600).sort((a, b) => b[1].t - a[1].t);
   const ago = (t) => { const s = now - t; return s < 60 ? "いま" : s < 3600 ? `${Math.floor(s / 60)}分前` : `${Math.floor(s / 3600)}時間前`; };
-  let h = `<div class="opts"><span>いまMDにいるキャラの必要耐性を自動で出します（ツールがMDの出入りを送ってきたとき更新・20秒ごとに確認）。内容は「MD耐性一覧」シートを編集すると反映されます。</span></div>`;
+  let h = `<div class="opts"><span>いまMDにいるキャラの必要耐性を自動で出します（ツールがMDの出入りを送ってきたとき更新・20秒ごとに確認）。内容は「MD耐性一覧」シートを編集すると反映されます。</span> <label title="オンにすると、いまいるマップの公式情報をまだ取り込んでいないとき、1回だけ自動で読み込みます（歯車のメニューでも入り切りできます）"><input type="checkbox" id="rzauto" ${mapAutoOn() ? "checked" : ""} onchange="mapAutoToggle()"> マップ自動読み込み</label></div>`;
   if (at.length) h += `<div class="rz-where">` + at.map(([c, a]) => `<span class="rz-chip ${a.map.includes("@") ? "md" : ""}">${esc(cn(c))}：${esc(a.map.includes("@") ? (a.md || a.map) : a.map)} <span class="muted">${ago(a.t)}</span></span>`).join("") + `</div>`;
   const inMd = at.filter(([, a]) => a.map.includes("@"));
   const shown = new Set();
   for (const [c, a] of inMd) {
     const E = resistMatch(RZ.entries, a.map, a.md);
     if (E && shown.has(E.name)) continue;
-    if (E) { shown.add(E.name); h += resistCard(E, { hot: true, extra: `<span class="muted">← ${esc(inMd.filter(([, b]) => resistMatch(RZ.entries, b.map, b.md) === E).map(([n]) => n).join("・"))}</span>` }); }
-    else h += `<div class="rz-out"><b>${esc(cn(c))}</b> がいるMD（${esc(a.md || a.map)}）はシートに見つかりませんでした。シートの「判定キー」に <b>${esc(a.map.replace(/^.*@/, ""))}</b>${a.md ? ` か <b>${esc(a.md)}</b>` : ""} を書き足してね。</div>`;
+    if (E) {
+      shown.add(E.name);
+      const DM = dmgMerge(inMd.filter(([, b]) => resistMatch(RZ.entries, b.map, b.md) === E).map(([n]) => n)), W = DM[a.md || "MD " + a.map.split("@")[1]] || null;
+      h += resistCard(E, { hot: true, extra: `<span class="muted">← ${esc(inMd.filter(([, b]) => resistMatch(RZ.entries, b.map, b.md) === E).map(([n]) => n).join("・"))}</span>`, after: W ? `<div class="rz-m"><b>ここで実際に受けた攻撃（実測・属性×種類）</b></div>${rzBreakdownTable(W, { limit: 8 })}` : "" });
+    } else h += `<div class="rz-out"><b>${esc(cn(c))}</b> がいるMD（${esc(a.md || a.map)}）はシートに見つかりませんでした。シートの「判定キー」に <b>${esc(a.map.replace(/^.*@/, ""))}</b>${a.md ? ` か <b>${esc(a.md)}</b>` : ""} を書き足してね。</div>`;
   }
   if (!inMd.length) h += `<div class="rz-out">${at.length ? "いまMDにいるキャラはいません。" : "まだ場所の記録がありません（Fox_MD_Trackerを起動したままMDに入ると出ます）。"}</div>`;
-  if (RZ.err) h += `<div class="err" style="margin-bottom:10px">${esc(RZ.err)}</div>`;
-  h += `<h2 style="margin-top:18px">MDごとの耐性</h2><p><input class="rz-q" id="rzq" placeholder="MD名で検索" value="${esc(RZ.q)}"></p><div id="rzall"></div>`;
-  $("#view").innerHTML = h;
-  // 実際に受けた攻撃(被ダメの記録)をカードの下に
+  h += `<h3 style="margin:14px 2px 6px">いまいるマップ（公式サイトの情報）</h3><div id="rzmap" class="panel" style="padding:10px"></div>`;
+  return h;
+}
+// 「MD一覧」: 全MDの耐性カード(検索つき)+ 実際に受けた攻撃
+function resistListHtml() { return `<h2 style="margin-top:8px">MDごとの耐性</h2><p><input class="rz-q" id="rzq" placeholder="MD名で検索" value="${esc(RZ.q)}"></p><div id="rzall"></div>`; }
+function resistListInit(chars) {
   const dm = dmgMerge(chars), byE = new Map();
   for (const [w, W] of Object.entries(dm)) {
     const E = resistMatch(RZ.entries, "", w) || resistFind(RZ.entries, w);
@@ -428,15 +455,6 @@ function renderResist(chars, now) {
   const drawAll = () => { const q = rnorm(RZ.q); $("#rzall").innerHTML = RZ.entries.filter((E) => !q || rnorm(E.name + E.keys.join()).includes(q)).map((E) => resistCard(E, { after: after(E) })).join(""); };
   drawAll();
   $("#rzq").oninput = (e) => { RZ.q = e.target.value; drawAll(); };
-  // カードをクリック → マトリクスのそのMDへ(出典リンクは除く)
-  $("#view").onclick = (ev) => {
-    if (ev.target.closest("a")) return;
-    const card = ev.target.closest("[data-rz]");
-    if (card && !goMatrix(card.dataset.rz)) {
-      card.classList.add("rz-flash"); setTimeout(() => card.classList.remove("rz-flash"), 1500);
-      card.title = "このMDはマトリクスにありません（まだCTの記録がないMD）";
-    }
-  };
   if (RZ.focus) {
     const name = RZ.focus; RZ.focus = "";
     const E = resistFind(RZ.entries, name);

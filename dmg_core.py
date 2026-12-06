@@ -1072,6 +1072,13 @@ class DmgCore(object):
         elif op == 0x0080 and len(pkt) >= 6:              # 見えなくなった
             self.pos.pop(struct.unpack_from("<I", pkt, 2)[0], None)
 
+    def me_now(self):
+        """接続ごとの自分の位置(通信から): [{key, x, y, moving}]。歩いている途中は行き先の座標(座標キャプチャーのテスト用)。"""
+        out = []
+        for key, p in list(self.me.items()):
+            out.append({"key": key, "x": p[2], "y": p[3], "moving": bool(p[4]) and (p[0], p[1]) != (p[2], p[3])})
+        return out
+
     def _spawn_pos(self, op, pkt, aid):
         try:
             if op == 0x09FD and len(pkt) >= SPAWN_MOVE_AT + 6:
