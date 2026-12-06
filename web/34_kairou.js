@@ -1,0 +1,271 @@
+"use strict";
+// ---------- 回廊(見出しのタブ「回廊」。サブタブ: まとめ / 日課 / 週次キャラ / 参加予定): 深淵の回廊の期間中に使うページ ----------
+// ・まとめ   … 期間・週のリセット(火曜12:00)・ティアマト攻城戦の次の回・深淵のMDの入れる/入れない(実機のクエスト一覧から自動)
+// ・日課     … 毎日/毎週の手でつけるチェック(項目は自分で足せる。日は05:00・週は火曜12:00で外れる)と、討伐クエストの報告回数(アカウントごと)
+// ・週次キャラ … 回廊で使うキャラを決めて、今週ログインしたか(クエスト一覧を受け取った時刻)を見る
+// ・参加予定 … MD予定ボット(Discord の /md参加予定)の日付の募集を読むだけで出す(kairou_core.py・/api/kairou)。参加スプレッドシートへのリンクも置ける
+// 期間・時刻は去年(2025)の公式情報と今年の予告から。今年の公式の詳細が出たら KR_INFO を直す(docs/深淵の回廊_調べたこと.md)。
+// 設定はみな SETTINGS(2台の同期に乗る)。参加予定の合言葉だけは Python 側のファイル(この PC だけ)に置き、画面には出さない。
+TABS.push(["kairou", "回廊"]);
+TAB_GROUPS.kairou = [["krsum", "まとめ"], ["krday", "日課"], ["krweek", "週次キャラ"], ["krsign", "参加予定"]];
+
+const KR_INFO = {
+  start: Date.parse("2026-12-15T00:00:00+09:00") / 1000,      // 予告: 12/15(火)メンテナンス後から(時刻は未発表)
+  end: Date.parse("2027-01-12T00:00:00+09:00") / 1000,        // 予告: 1/12(火)のメンテナンス開始まで
+  startLabel: "12/15(火)メンテナンス後", endLabel: "1/12(火)メンテナンス開始まで",
+  siege: [15 * 60, 22 * 60 + 30],                              // ティアマト攻城戦の開始(分・日本時間)。2025年は毎日 15:00 と 22:30
+  huntCap: 175,                                                // 討伐クエストの報告はゲームアカウントで累計175回まで(2025年)
+  src: [["公式 特設ページ(2025)", "https://ragnarokonline.gungho.jp/special/corridor-of-the-abyss/"],
+        ["公式 討伐クエスト(2025)", "https://ragnarokonline.gungho.jp/special/corridor-of-the-abyss/quest/"],
+        ["公式 ティアマト攻城戦(2025)", "https://ragnarokonline.gungho.jp/special/corridor-of-the-abyss/tiamat-siege-battle/"]],
+};
+const KR_MD_RE = /深淵|ティアマト|シンソウ/;      // 「深淵の王墓」「深淵の古城」「深淵の試練場」「深淵の闘技場」など(クエスト名から)
+const KR_DEF_ITEMS = [
+  { id: "siege1", label: "ティアマト攻城戦 15:00", per: "day" },
+  { id: "siege2", label: "ティアマト攻城戦 22:30", per: "day" },
+  { id: "hunt", label: "討伐クエストの報告", per: "week" },
+];
+const KR_SHEET_RE = /^https:\/\/docs\.google\.com\/spreadsheets\/d\/[A-Za-z0-9_-]+(\/[A-Za-z0-9_\-\/#=?&.]*)?$/;
+const KR_JST = 9 * 3600;
+
+// 日本時間の「日付キー」(YYYYMMDD)
+const krDay = (t) => new Date((t + KR_JST) * 1000).toISOString().slice(0, 10).replace(/-/g, "");
+// 直近の週のリセット(火曜12:00 日本時間)の時刻(秒)
+function krWeekStart(now) {
+  const j = now + KR_JST, d = new Date(j * 1000);
+  const dow = d.getUTCDay(), sod = j - (j % 86400);      // その日の0:00(日本時間を UTC として)
+  let t = sod - ((dow - 2 + 7) % 7) * 86400 + 12 * 3600;
+  if (t > j) t -= 7 * 86400;
+  return t - KR_JST;
+}
+// 日のくぎり(05:00)・週のくぎり(火曜12:00)のキー
+const krPeriod = (per, now) => (per === "week" ? "w" + krDay(krWeekStart(now)) : "d" + krDay(now - 5 * 3600));
+// 次のティアマト攻城戦(開始の時刻・秒)
+function krNextSiege(now) {
+  const j = now + KR_JST, sod = j - (j % 86400);
+  for (let k = 0; k < 3; k++) for (const m of KR_INFO.siege) { const t = sod + k * 86400 + m * 60 - KR_JST; if (t > now) return t; }
+  return null;
+}
+const krLab = (day) => { const d = new Date(String(day) + "T00:00:00Z"); return isNaN(d) ? "" : `${d.getUTCMonth() + 1}/${d.getUTCDate()}(${WD[d.getUTCDay()]})`; };
+const krHM = (m) => `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
+const krItems = () => (Array.isArray(SETTINGS.kairouItems) && SETTINGS.kairouItems.length ? SETTINGS.kairouItems : KR_DEF_ITEMS);
+function krChars(all) {      // 回廊で使うキャラ(決めていなければ、表に出ている全員)
+  const pick = new Set(SETTINGS.kairouChars || []);
+  const mine = all.filter((c) => pick.has(c));
+  return { list: mine.length ? mine : all, picked: mine.length > 0 };
+}
+const krLinks = () => KR_INFO.src.map(([l, u]) => `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(l)}</a>`).join("　");
+// 入力中は描き直さない(5秒ごとの読み直しで、打っている文字が消えないように)
+const krTyping = () => { const a = document.activeElement; return !!(a && a.closest && a.closest(".krform")); };
+
+function renderKairou(chars, now) {
+  if (krTyping()) return;
+  if (TAB === "krday") return krRenderDay(chars, now);
+  if (TAB === "krweek") return krRenderWeek(chars, now);
+  if (TAB === "krsign") return krRenderSign(now);
+  return krRenderSum(chars, now);
+}
+
+// ---- まとめ ----
+function krRenderSum(chars, now) {
+  const I = KR_INFO;
+  const phase = now < I.start ? "pre" : now < I.end ? "on" : "post";
+  const ws = krWeekStart(now), nextWeek = ws + 7 * 86400, siege = krNextSiege(now);
+  let h = `<div class="opts"><span>深淵の回廊の期間中に使うまとめです。期間と時刻は今年の予告と去年(2025年)の公式の情報なので、今年の公式の詳細が出たら確かめてください。</span></div><div class="cards">`;
+  h += `<div class="panel card"><span class="muted">期間（予告）</span><b>${phase === "pre" ? `開始まで ${remain(I.start - now)}` : phase === "on" ? `終了まで ${remain(I.end - now)}` : "終了しました"}</b><span class="muted">${esc(I.startLabel)} 〜 ${esc(I.endLabel)}</span></div>`;
+  h += `<div class="panel card"><span class="muted">週のリセット（火曜12:00）</span><b>あと ${remain(nextWeek - now)}</b><span class="muted">次は ${when(nextWeek)}</span></div>`;
+  h += `<div class="panel card"><span class="muted">ティアマト攻城戦（2025年は毎日 ${I.siege.map(krHM).join("・")}）</span><b>${siege ? `${remain(siege - now)}後` : "ー"}</b><span class="muted">${siege ? `次は ${when(siege)}${phase === "on" ? "" : "（期間外）"}` : ""}</span></div></div>`;
+  // 深淵のMD(実機のクエスト一覧から)
+  const groups = buildGroups().filter((G) => G.role === "md" && KR_MD_RE.test(G.name));
+  const { list, picked } = krChars(chars);
+  h += `<details class="panel evbox" open><summary><b>深淵のMD</b><span class="evmeta">${picked ? "回廊で使うキャラ" : "表に出ている全員"}・実機のクエスト一覧から自動（● = いま入れる / 時間 = あと何時間 / ー = 記録なし）</span></summary>`;
+  if (!groups.length) {
+    h += `<p class="hint" style="margin:6px 12px">まだ深淵のMDの記録がありません。Fox_MD_Tracker を起動したまま深淵のMDに入ると、ここに出ます。</p>`;
+  } else {
+    h += `<div class="tablewrap"><table><thead><tr><th class="char evq">キャラ</th>${groups.map((G) => `<th>${iconImg(G.name, true)}${esc(G.label)}<span class="kind">${G.kind === "weekly" ? "週" : "日"}</span></th>`).join("")}</tr></thead><tbody>`;
+    for (const c of list) {
+      h += `<tr><td class="char evq">${esc(cn(c))}</td>` + groups.map((G) => {
+        const e = endOf(c, G);
+        if (e === null) return `<td class="cell none">ー</td>`;
+        return e <= now ? `<td class="cell okc">●</td>` : `<td class="cell wait">${remain(e - now)}<span class="when">${when(e)}</span></td>`;
+      }).join("") + `</tr>`;
+    }
+    h += `</tbody></table></div>`;
+  }
+  h += `</details>`;
+  h += `<div class="panel" style="padding:10px 12px"><b>ほかのページ</b><div style="margin-top:6px;display:flex;gap:10px;flex-wrap:wrap;align-items:center">
+    <button class="ghost" data-krgo="livepos">現在位置（試験）を開く</button>
+    <a href="https://abyss-castle.foxnine101.workers.dev/" target="_blank" rel="noopener">深淵の古城（ルート分担の共有シート）</a>
+    ${krSheetLink()}</div>
+    <div class="muted" style="margin-top:8px">出典: ${krLinks()}</div></div>`;
+  $("#view").innerHTML = h;
+  krWire();
+}
+function krSheetLink() {
+  const u = SETTINGS.kairouSheet || "";
+  return KR_SHEET_RE.test(u) ? `<a href="${esc(u)}" target="_blank" rel="noopener">参加スプレッドシート</a>` : "";
+}
+function krWire() {
+  $("#view").querySelectorAll("[data-krgo]").forEach((b) => b.onclick = () => { TAB = b.dataset.krgo; store.set("md_tab", TAB); render(); });
+}
+
+// ---- 日課 ----
+function krPrune(now) {      // 前の日・前の週のチェックは捨てる(同期で持ち回る量を増やさない)
+  const cur = new Set([krPeriod("day", now), krPeriod("week", now)]);
+  const o = SETTINGS.kairouChk || {};
+  for (const k of Object.keys(o)) if (!cur.has(k.split("|")[0])) delete o[k];
+  SETTINGS.kairouChk = o;
+}
+function krRenderDay(chars, now) {
+  const items = krItems(), chk = SETTINGS.kairouChk || {};
+  const { list, picked } = krChars(chars);
+  let h = `<div class="opts"><span>チェックは手でつけます。毎日の項目は05:00、毎週の項目は火曜12:00に外れます。${picked ? "" : "「週次キャラ」で回廊で使うキャラを決めると、そのキャラだけになります。"}</span></div>`;
+  h += `<div class="panel"><div class="tablewrap"><table><thead><tr><th class="char evq">キャラ</th>${items.map((it) => `<th>${esc(it.label)}<span class="kind">${it.per === "week" ? "週" : "日"}</span></th>`).join("")}</tr></thead><tbody>`;
+  for (const c of list) {
+    h += `<tr><td class="char evq">${esc(cn(c))}</td>` + items.map((it) => {
+      const k = `${krPeriod(it.per, now)}|${it.id}|${c}`, on = !!chk[k];
+      return `<td class="cell ${on ? "okc" : ""}"><label style="cursor:pointer;display:block"><input type="checkbox" data-krchk="${esc(k)}" ${on ? "checked" : ""}> ${on ? "済" : ""}</label></td>`;
+    }).join("") + `</tr>`;
+  }
+  const done = (it) => list.filter((c) => chk[`${krPeriod(it.per, now)}|${it.id}|${c}`]).length;
+  h += `</tbody><tfoot><tr><td>済んだ人数</td>${items.map((it) => `<td>${done(it)} / ${list.length}</td>`).join("")}</tr></tfoot></table></div></div>`;
+  // 項目を足す・消す
+  h += `<details class="panel evbox"><summary><b>項目を足す・消す</b><span class="evmeta">ここで変えた項目は、ほかの PC にも同期されます</span></summary><div class="list">`;
+  h += items.map((it, i) => `<div class="row"><span class="nm">${esc(it.label)} <span class="muted">（${it.per === "week" ? "毎週" : "毎日"}）</span></span><button class="ghost" data-krdel="${i}">消す</button></div>`).join("");
+  h += `<div class="row krform"><input class="lbl" id="krnew" maxlength="30" placeholder="項目の名前" style="width:220px"><select id="krper"><option value="day">毎日</option><option value="week">毎週</option></select><button data-kradd>足す</button><button class="ghost" data-krreset>はじめの項目に戻す</button></div></div></details>`;
+  // 討伐クエストの報告回数(アカウントごと)
+  const accs = [...new Set(list.map((c) => String(accOfChar(c) || "?")))];
+  const hunt = SETTINGS.kairouHunt || {};
+  h += `<details class="panel evbox" open><summary><b>討伐クエストの報告回数</b><span class="evmeta">ゲームアカウントごとに累計 ${KR_INFO.huntCap} 回まで（2025年の公式）。手で数えます</span></summary><div class="list">`;
+  h += accs.map((a) => { const n = Number(hunt[a] || 0); return `<div class="row"><span class="nm">${esc(accLabel(a))}</span><button class="ghost" data-krh="${esc(a)}" data-d="-1">−1</button><b style="min-width:80px;text-align:center">${n} / ${KR_INFO.huntCap}</b><button class="ghost" data-krh="${esc(a)}" data-d="1">＋1</button><button class="ghost" data-krh="${esc(a)}" data-d="5">＋5</button>${n >= KR_INFO.huntCap ? `<span class="okc" style="padding:2px 8px;border-radius:6px">上限</span>` : `<span class="muted">あと ${KR_INFO.huntCap - n} 回</span>`}</div>`; }).join("");
+  h += `</div></details><div class="muted">出典: ${krLinks()}</div>`;
+  $("#view").innerHTML = h;
+  const V = $("#view");
+  V.querySelectorAll("[data-krchk]").forEach((b) => b.onchange = () => { krPrune(now); SETTINGS.kairouChk = SETTINGS.kairouChk || {}; if (b.checked) SETTINGS.kairouChk[b.dataset.krchk] = 1; else delete SETTINGS.kairouChk[b.dataset.krchk]; saveSettings(); render(); });
+  V.querySelectorAll("[data-krdel]").forEach((b) => b.onclick = () => { const arr = krItems().slice(); arr.splice(Number(b.dataset.krdel), 1); SETTINGS.kairouItems = arr.length ? arr : []; saveSettings(); render(); });
+  const add = V.querySelector("[data-kradd]");
+  if (add) add.onclick = () => {
+    const lb = ($("#krnew").value || "").trim().slice(0, 30);
+    if (!lb) return;
+    const arr = krItems().slice();
+    arr.push({ id: "u" + Date.now().toString(36), label: lb, per: $("#krper").value === "week" ? "week" : "day" });
+    SETTINGS.kairouItems = arr; $("#krnew").value = ""; $("#krnew").blur(); saveSettings(); render();
+  };
+  const rs = V.querySelector("[data-krreset]");
+  if (rs) rs.onclick = () => { if (!confirm("項目を、はじめの3つに戻しますか？（足した項目は消えます）")) return; delete SETTINGS.kairouItems; saveSettings(); render(); };
+  V.querySelectorAll("[data-krh]").forEach((b) => b.onclick = () => {
+    const h2 = SETTINGS.kairouHunt = SETTINGS.kairouHunt || {}, a = b.dataset.krh;
+    h2[a] = Math.max(0, Math.min(KR_INFO.huntCap, Number(h2[a] || 0) + Number(b.dataset.d)));
+    saveSettings(); render();
+  });
+}
+
+// ---- 週次キャラ ----
+function krRenderWeek(chars, now) {
+  const ws = krWeekStart(now), pick = new Set(SETTINGS.kairouChars || []);
+  const rows = chars.map((c) => { const ch = (DATA.chars || {})[c] || {}; return { c, ch, seen: Number(ch.seen || 0), on: pick.has(c) }; });
+  const mine = rows.filter((r) => r.on), base = mine.length ? mine : rows;
+  const okN = base.filter((r) => r.seen >= ws).length;
+  rows.sort((a, b) => (b.on - a.on) || ((a.seen >= ws) - (b.seen >= ws)));      // 回廊で使うキャラ → その中でまだログインしていないキャラを上に
+  let h = `<div class="opts"><span>今週（${when(ws)} から）ログインしたかを、ゲームがクエスト一覧を送ってきた時刻で見ます。左の印を付けたキャラが「回廊で使うキャラ」になり、まとめ・日課もそのキャラだけになります。</span></div>`;
+  h += `<div class="cards"><div class="panel card"><span class="muted">${mine.length ? "回廊で使うキャラ" : "表に出ている全員"}のうち今週ログインした人数</span><b>${okN} / ${base.length}</b><span class="muted">まだ: ${base.length - okN}人</span></div></div>`;
+  h += `<div class="panel"><div class="tablewrap"><table><thead><tr><th>回廊で使う</th><th class="char evq">キャラ</th><th>Lv・職</th><th>アカウント</th><th>今週</th></tr></thead><tbody>`;
+  for (const r of rows) {
+    const job = [r.ch.lv ? "Lv" + r.ch.lv : "", r.ch.jobName || ""].filter(Boolean).join(" ");
+    h += `<tr><td class="cell"><input type="checkbox" data-krpick="${esc(r.c)}" ${r.on ? "checked" : ""}></td><td class="char evq">${esc(cn(r.c))}</td><td class="evk">${esc(job || "ー")}</td><td class="evk">${esc(accLabel(accOfChar(r.c)))}</td>`;
+    h += r.seen >= ws ? `<td class="cell okc">ログイン済<span class="when">${when(r.seen)}</span></td>` : `<td class="cell ${r.on ? "wait" : "none"}">まだ${r.seen ? `<span class="when">最後 ${when(r.seen)}</span>` : ""}</td>`;
+    h += `</tr>`;
+  }
+  h += `</tbody></table></div></div><p class="hint">ワールド・アカウントのプルダウンで絞ったキャラだけが出ます。隠したキャラは出ません。</p>`;
+  $("#view").innerHTML = h;
+  $("#view").querySelectorAll("[data-krpick]").forEach((b) => b.onchange = () => {
+    const s = new Set(SETTINGS.kairouChars || []);
+    if (b.checked) s.add(b.dataset.krpick); else s.delete(b.dataset.krpick);
+    SETTINGS.kairouChars = [...s]; saveSettings(); render();
+  });
+}
+
+// ---- 参加予定(MD予定ボットの日付の募集) ----
+let KR_SIGN = null, KR_SIGN_AT = 0, KR_SIGN_BUSY = false, KR_SIGN_MSG = "";
+async function krSignLoad(how) {      // how: "" = 覚えている分だけ / "fetch" = 古ければ取る / "refresh" = 取り直す
+  if (KR_SIGN_BUSY) return;
+  KR_SIGN_BUSY = true;
+  try {
+    const r = how === "refresh"
+      ? await fetch("/api/kairou", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ do: "refresh" }) })
+      : await fetch("/api/kairou" + (how === "fetch" ? "?fetch=1" : ""));
+    KR_SIGN = await r.json();
+  } catch (e) { KR_SIGN_MSG = "ツールから読めませんでした: " + e; }
+  KR_SIGN_BUSY = false; KR_SIGN_AT = Date.now();
+  if (TAB === "krsign") render();
+}
+function krRenderSign(now) {
+  if (!KR_SIGN || Date.now() - KR_SIGN_AT > 60000) krSignLoad("fetch");
+  const S = KR_SIGN;
+  let h = `<div class="opts"><span>Discord の <b>/md参加予定</b> で立てた募集（14日分）を、MD予定ボットから読むだけで出します。参加の登録は Discord のボタンでします。</span></div>`;
+  if (!S) { $("#view").innerHTML = h + `<div class="panel empty">${KR_SIGN_MSG ? esc(KR_SIGN_MSG) : "読み込み中…"}</div>`; return; }
+  if (S.off) { $("#view").innerHTML = h + `<div class="panel empty">このツールでは使えません（起動ログの「[回廊]」を見てください）。</div>`; return; }
+  if (S.ready) {
+    h += `<div class="opts"><button data-krref ${S.fetching || KR_SIGN_BUSY ? "disabled" : ""}>更新</button><span>${S.t ? `受け取り ${when(S.t)}` : "まだ受け取っていません"}</span>${S.err ? `<span class="warn">${esc(S.err)}</span>` : ""}${krSheetLink()}</div>`;
+    const evs = (S.data && S.data.events) || [];
+    const td = (S.data && S.data.today) || krDay(now).replace(/(\d{4})(\d\d)(\d\d)/, "$1-$2-$3");
+    if (!evs.length) h += `<div class="panel empty">${S.data ? "このサーバーには、まだ日付の募集がありません。" : "受け取った募集はまだありません。"}</div>`;
+    evs.forEach((ev, i) => h += krEventBox(ev, td, i === 0));
+  } else {
+    h += `<div class="panel" style="padding:10px 12px">まだ MD予定ボットとつないでいません。下の「つなぐ設定」に、ボットの住所・サーバーID・読むための合言葉を入れてください。</div>`;
+  }
+  h += krSetupBox(S);
+  if (KR_SIGN_MSG) h += `<p class="hint warn">${esc(KR_SIGN_MSG)}</p>`;
+  $("#view").innerHTML = h;
+  const V = $("#view");
+  const ref = V.querySelector("[data-krref]");
+  if (ref) ref.onclick = () => { ref.disabled = true; krSignLoad("refresh"); };
+  const sv = V.querySelector("[data-krsave]");
+  if (sv) sv.onclick = async () => {
+    const body = { url: $("#krurl").value.trim(), guild: $("#krguild").value.trim(), token: $("#krtok").value.trim() };
+    const sheet = $("#krsheet").value.trim();
+    if (sheet && !KR_SHEET_RE.test(sheet)) { KR_SIGN_MSG = "スプレッドシートの住所は https://docs.google.com/spreadsheets/d/… の形で入れてください。"; document.activeElement.blur(); return render(); }
+    SETTINGS.kairouSheet = sheet; saveSettings();
+    try {
+      const r = await fetch("/api/kairou", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      const j = await r.json();
+      if (!r.ok) KR_SIGN_MSG = j.error || "保存できませんでした";
+      else { KR_SIGN = j; KR_SIGN_MSG = "保存しました。"; if (j.ready) krSignLoad("refresh"); }
+    } catch (e) { KR_SIGN_MSG = "保存できませんでした: " + e; }
+    if (document.activeElement) document.activeElement.blur();
+    render();
+  };
+  const cl = V.querySelector("[data-krclear]");
+  if (cl) cl.onclick = async () => {
+    if (!confirm("この PC に入れた合言葉を消しますか？")) return;
+    const r = await fetch("/api/kairou", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ clear: true }) });
+    KR_SIGN = await r.json(); KR_SIGN_MSG = "合言葉を消しました。"; render();
+  };
+}
+function krEventBox(ev, today, open) {
+  const days = ev.days || [];
+  const future = days.filter((d) => d.day >= today), top = Math.max(0, ...future.map((d) => d.count || 0));
+  const url = /^https:\/\/discord\.com\/channels\/\d+\/\d+\/\d+$/.test(ev.url || "") ? ev.url : "";
+  let h = `<details class="panel evbox" ${open ? "open" : ""}><summary><b>🌀 ${esc(ev.title || "募集")}</b><span class="evmeta">${esc(krLab(ev.start_day))} から14日分${url ? ` ・ <a href="${esc(url)}" target="_blank" rel="noopener">Discordで開く</a>` : ""}</span></summary>`;
+  if (ev.note) h += `<p class="hint" style="margin:0 12px 6px">${esc(ev.note)}</p>`;
+  h += `<div class="tablewrap"><table><thead><tr><th>日</th><th>時間</th><th>人数</th><th class="evq" style="text-align:left">名前（希望チーム）</th></tr></thead><tbody>`;
+  for (const d of days) {
+    const past = d.day < today, star = !past && top > 0 && d.count === top;
+    const lab = krLab(d.day);
+    const names = (d.names || []).map((p) => esc(p.name) + (p.team ? `<span class="muted">（${esc(p.team)}）</span>` : "")).join("、");
+    h += `<tr style="${past ? "opacity:.45" : ""}"><td class="evk"${d.day === today ? ` style="font-weight:700;color:var(--ink)"` : ""}>${lab}${d.day === today ? " 今日" : ""}</td><td class="cell">${esc(d.time || "")}</td>`;
+    h += `<td class="cell ${d.count ? (star ? "okc" : "") : "none"}">${d.count ? d.count + "人" : "ー"}${star ? " ⭐" : ""}</td><td class="l" style="text-align:left">${names || `<span class="none">ー</span>`}</td></tr>`;
+  }
+  return h + `</tbody></table></div></details>`;
+}
+function krSetupBox(S) {
+  const s = S || {};
+  return `<details class="panel evbox" ${s.ready ? "" : "open"}><summary><b>つなぐ設定</b><span class="evmeta">${s.ready ? "設定ずみ" : "未設定"}・合言葉はこの PC だけに保存し、画面・同期には出しません</span></summary>
+    <div class="list krform">
+      <div class="row"><span class="nm">MD予定ボットの住所</span><input class="lbl" id="krurl" style="width:340px" placeholder="https://md-bot.○○.workers.dev" value="${esc(s.url || "")}"></div>
+      <div class="row"><span class="nm">サーバーID <span class="muted">（Discord でサーバー名を右クリック →「サーバーIDをコピー」）</span></span><input class="lbl" id="krguild" style="width:220px" inputmode="numeric" value="${esc(s.guild || "")}"></div>
+      <div class="row"><span class="nm">読むための合言葉 <span class="muted">（ボットの READ_TOKEN と同じもの。${s.token ? "入っています。変えるときだけ入れてください" : "まだ入っていません"}）</span></span><input class="lbl" id="krtok" type="password" autocomplete="off" style="width:220px" placeholder="${s.token ? "（変えないなら空のまま）" : ""}"></div>
+      <div class="row"><span class="nm">参加スプレッドシート <span class="muted">（任意。Google スプレッドシートの住所。リンクを置くだけ）</span></span><input class="lbl" id="krsheet" style="width:340px" placeholder="https://docs.google.com/spreadsheets/d/…" value="${esc(SETTINGS.kairouSheet || "")}"></div>
+      <div class="row"><button data-krsave>保存</button>${s.token ? `<button class="ghost" data-krclear>合言葉を消す</button>` : ""}</div>
+    </div></details>`;
+}
