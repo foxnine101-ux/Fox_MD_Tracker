@@ -67,6 +67,17 @@ function renderKairou(chars, now) {
 }
 
 // ---- まとめ ----
+// 名前の比べ方: 空白・記号を外して、どちらかがもう片方を含めば同じ MD とみる(入場履歴の名前とクエスト名の書き方が少し違うため)
+const krKey = (s) => String(s || "").replace(/[\s　・:：()（）「」\[\]【】]/g, "");
+function krSameMd(a, b) { const x = krKey(a), y = krKey(b); return !!x && !!y && (x.includes(y) || y.includes(x)); }
+// 最後にその MD に入った日時: 入場の履歴と、入場制限のクエストを受けた瞬間(entered)の新しいほう。0 = 分からない
+function krLastIn(c, G) {
+  let t = 0;
+  for (const h of DATA.history || []) if (h.char === c && (h.t || 0) > t && krSameMd(h.md, G.name)) t = h.t;
+  const en = (DATA.chars[c] || {}).entered || {};
+  for (const id of G.qids) if ((en[id] || 0) > t) t = en[id];
+  return t;
+}
 function krRenderSum(chars, now) {
   const I = KR_INFO;
   const phase = now < I.start ? "pre" : now < I.end ? "on" : "post";
@@ -78,16 +89,17 @@ function krRenderSum(chars, now) {
   // 深淵のMD(実機のクエスト一覧から)
   const groups = buildGroups().filter((G) => G.role === "md" && KR_MD_RE.test(G.name));
   const { list, picked } = krChars(chars);
-  h += `<details class="panel evbox" open><summary><b>深淵のMD</b><span class="evmeta">${picked ? "回廊で使うキャラ" : "表に出ている全員"}・実機のクエスト一覧から自動（● = いま入れる / 時間 = あと何時間 / ー = 記録なし）</span></summary>`;
+  h += `<details class="panel evbox" open><summary><b>深淵のMD</b><span class="evmeta">${picked ? "回廊で使うキャラ" : "表に出ている全員"}・実機のクエスト一覧から自動（最後に入った日時。緑 = いま入れる / ー = 記録なし）</span></summary>`;
   if (!groups.length) {
     h += `<p class="hint" style="margin:6px 12px">まだ深淵のMDの記録がありません。Fox_MD_Tracker を起動したまま深淵のMDに入ると、ここに出ます。</p>`;
   } else {
     h += `<div class="tablewrap"><table><thead><tr><th class="char evq">キャラ</th>${groups.map((G) => `<th>${iconImg(G.name, true)}${esc(G.label)}<span class="kind">${G.kind === "weekly" ? "週" : "日"}</span></th>`).join("")}</tr></thead><tbody>`;
     for (const c of list) {
       h += `<tr><td class="char evq">${esc(cn(c))}</td>` + groups.map((G) => {
-        const e = endOf(c, G);
-        if (e === null) return `<td class="cell none">ー</td>`;
-        return e <= now ? `<td class="cell okc">●</td>` : `<td class="cell wait">${remain(e - now)}<span class="when">${when(e)}</span></td>`;
+        const e = endOf(c, G), t = krLastIn(c, G);
+        const cls = e !== null && e > now ? "wait" : "okc";     // 色だけで「まだ入れない / 入れる」を分ける(残り時間は出さない)
+        if (!t) return e === null ? `<td class="cell none">ー</td>` : `<td class="cell ${cls}">入場日時は不明</td>`;
+        return `<td class="cell ${cls}">${when(t)}</td>`;
       }).join("") + `</tr>`;
     }
     h += `</tbody></table></div>`;

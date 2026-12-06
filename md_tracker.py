@@ -383,6 +383,9 @@ def build_payload(core, history=100):
         qs = {str(q): v["end"] for q, v in ch["quests"].items()}
         used.update(ch["quests"].keys())
         chars[name] = {"seen": ch.get("seen", 0), "quests": qs}
+        entered = {str(q): v["entered"] for q, v in ch["quests"].items() if v.get("entered")}
+        if entered:
+            chars[name]["entered"] = entered      # クエストを受けた瞬間を見た時刻(MD なら入場した日時)。回廊タブの「最後に入った日時」に使う
         info = dict(core.char_info.get(name, {}))
         if info.get("account") is None and len(core.account_aids) == 1:
             info["account"] = next(iter(core.account_aids))   # アカウントが1つだけならそれ

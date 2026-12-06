@@ -7,6 +7,7 @@
 import io, json, os, subprocess, sys, tempfile, urllib.error
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import kairou_core  # noqa: E402
+import md_core  # noqa: E402
 
 fails = []
 
@@ -107,6 +108,20 @@ k.configure(clear_token=True)
 check("合言葉を消せる", not k.view()["ready"] and k.d["token"] == "")
 check("合言葉が無いと取りにいかない", k.refresh(force=True) is None)
 
+# ---- 最後に入った日時(md_core の entered) ----
+NM = "Fox_Eight@18.182.57.201"
+QK = 18101
+mc = md_core.MDCore(quest_names={QK: "深淵の回廊 入場時間制限"}, now_func=lambda: 1797000000.0, log=lambda *a: None)
+chm = mc._char(NM)
+mc._apply2(NM, ("add", (QK, 0, 1797000000, 1797072000), 1797000000), chm)
+check("入場制限を受けた瞬間を見たら entered が付く", chm["quests"][QK].get("entered") == 1797000000)
+mc._apply2(NM, ("list", [(QK, 0, 1797003600, 1797072000, 0)], 1797003600), chm)
+check("一覧の読み直し(期限が同じ)では entered が残る", chm["quests"][QK].get("entered") == 1797000000)
+mc2 = md_core.MDCore(quest_names={QK: "深淵の回廊 入場時間制限"}, now_func=lambda: 1797000000.0, log=lambda *a: None)
+ch2 = mc2._char(NM)
+mc2._apply2(NM, ("list", [(QK, 0, 1797003600, 1797072000, 0)], 1797003600), ch2)
+check("ログイン時の一覧で初めて見たものは entered を付けない(いつ入ったか分からない)", "entered" not in ch2["quests"][QK])
+
 # ---- 画面の時刻の計算(node) ----
 JS = r"""
 const vm = require("vm"), fs = require("fs");
@@ -128,6 +143,13 @@ const out = {
   sheetOk: ctx.KR_SHEET_RE.test("https://docs.google.com/spreadsheets/d/abcDEF_123-x/edit#gid=0"),
   sheetNg: !ctx.KR_SHEET_RE.test("https://evil.example/spreadsheets/d/x") && !ctx.KR_SHEET_RE.test("javascript:alert(1)"),
 };
+ctx.DATA = { history: [{ char: "A", md: "深淵の回廊", t: 100 }, { char: "A", md: "シミュレーション戦闘", t: 500 }, { char: "B", md: "深淵の回廊", t: 300 }],
+             chars: { A: { entered: { "9": 200 } }, B: {}, C: {} } };
+const G = { name: "深淵の回廊", qids: ["9"] };
+out.lastEntered = vm.runInContext("krLastIn", ctx)("A", G) === 200;
+out.lastHistory = vm.runInContext("krLastIn", ctx)("B", G) === 300;
+out.lastNone = vm.runInContext("krLastIn", ctx)("C", G) === 0;
+out.sameMd = vm.runInContext("krSameMd", ctx)("深淵の回廊　（ハード）", "深淵の回廊") && !vm.runInContext("krSameMd", ctx)("", "深淵の回廊");
 console.log(JSON.stringify(out));
 """
 js = os.path.join(T, "t.js")
