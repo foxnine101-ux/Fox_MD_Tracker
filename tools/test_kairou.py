@@ -2,7 +2,7 @@
 
 - 住所・サーバーIDの確かめ / 合言葉を画面に返さない / 空の合言葉は前のまま / 住所が変わったら前の受け取り分を捨てる
 - 取りにいく: 成功・401・404・つながらない(urlopen を差しかえる)/ 5分以内は取り直さない / 合言葉を Authorization にだけ付ける
-- 画面の JavaScript(web/34_kairou.js)の週のくぎり(火曜12:00)・日のくぎり(05:00)・攻城戦の次の回を node で確かめる
+- 画面の JavaScript(web/35_kairou.js)の週のくぎり(火曜12:00)・日のくぎり(05:00)・攻城戦の次の回を node で確かめる
 """
 import io, json, os, subprocess, sys, tempfile, urllib.error
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
@@ -155,7 +155,7 @@ console.log(JSON.stringify(out));
 js = os.path.join(T, "t.js")
 with open(js, "w", encoding="utf-8") as f:
     f.write(JS)
-src = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "web", "34_kairou.js")
+src = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "web", "35_kairou.js")
 try:
     res = json.loads(subprocess.run(["node", js, src], capture_output=True, text=True, timeout=30).stdout)
     for name, ok in res.items():
