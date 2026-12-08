@@ -46,6 +46,8 @@ import muscle_core         # マッスルマーチ(24th)の20分サイクルと�
 import quest_names
 import server_core          # どのサーバー(ワールド)の通信か。記録しないサーバーを読み飛ばす
 import ratorio_core         # ROラトリオHub(計算機)をフォークから取り込んで配る
+import loc_core             # 道のり記録(試験): MD の中のマップ移動・座標・被ダメを1行ずつ残す(この PC だけ)
+import screen_loc           # 画面の座標の読み取り(試験): ミニマップ下の座標を画面から読んで、通信の座標と比べる
 try:
     import char_core          # キャラのステ・装備を拾う(無くても動く)
 except Exception:
@@ -65,6 +67,7 @@ MARKET_FILE = os.path.join(DATA_HOME, "相場.json")      # 相場(露店の取�
 LEDGER_FILE = os.path.join(DATA_HOME, "家計簿.json")      # 家計簿(この PC だけ)
 KAIROU_FILE = os.path.join(DATA_HOME, "回廊の連携.json")      # 回廊タブの参加予定: MD予定ボットの住所・合言葉・受け取った分(この PC だけ・同期しない)
 SHARED_FILE = os.path.join(DATA_HOME, "共有相場.json")      # 身内の共有相場(受け取ったもの。この PC だけ)
+LOC_DIR = os.path.join(DATA_HOME, "道のり記録")      # 道のり記録(日ごとの .jsonl と、画面の見本/)。この PC だけ。どこにも送らない
 OFFICIAL_FILE = os.path.join(DATA_HOME, "公式モンスター.json")      # RO公式ツールから集めたモンスター情報(この PC だけ。配らない)
 LANTERN_FILE = os.path.join(DATA_HOME, "ランタンハント.json")      # ランタンの座標の一覧(利用者が貼り付けた・取り込んだもの。同梱しない・配らない)
 SANDBAG_FILE = os.path.join(DATA_HOME, "サンドバックマン記録.json")   # サンドバックマンの計算結果の記録 {records: [{id, key, t, slot, job, model, sb, res, note}]}
@@ -295,6 +298,24 @@ def load_servers():
             SERVERS.set_ignore(json.load(f).get("ignoreServers"))
     except (OSError, ValueError, AttributeError):
         pass
+
+
+_VIEW_CACHE = {"t": 0.0, "d": {}}
+
+
+def _view_value(name, default=None):
+    """表示の設定.json の値を1つ読む(通信のたびに呼ばれるので、読み直すのは5秒に1回)。"""
+    now = time.time()
+    if now - _VIEW_CACHE["t"] > 5:
+        _VIEW_CACHE["t"] = now
+        try:
+            with open(VIEW_SETTINGS_FILE, "r", encoding="utf-8") as f:
+                d = json.load(f)
+            _VIEW_CACHE["d"] = d if isinstance(d, dict) else {}
+        except (OSError, ValueError):
+            _VIEW_CACHE["d"] = {}
+    v = _VIEW_CACHE["d"].get(name)
+    return default if v is None else v
 
 
 def _view_flag(name):
@@ -730,6 +751,9 @@ def start_live_server(core, lock, cfg):
                 with lock:
                     names = dict(CHARS.id2name) if CHARS is not None else {}
                 return self._send(200, json.dumps(names, ensure_ascii=False), "application/json; charset=utf-8")
+            if path == "/api/loc" and self._local_only():          # 道のり記録(試験): 記録の数・いまの位置・いまのマップの被ダメ・画面の座標の読み取りの成績
+                out = LOC.view(SCREEN.status() if SCREEN is not None else None) if LOC is not None else {"mode": "off", "today": {}, "live": [], "err": "使えません"}
+                return self._send(200, json.dumps(out, ensure_ascii=False), "application/json; charset=utf-8")
             if path == "/api/ledger" and self._local_only():       # 家計簿。タブを開いたときだけ読む(days=何日分。無ければ全部)
                 q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
                 try:
@@ -1597,6 +1621,11 @@ class _Scanner(gp.StreamScanner):
                     DMG.feed(self.key, pkt)
                 except Exception:
                     pass
+            if LOC is not None:                       # 道のり記録(MDCore と被ダメのあと: マップ名は MDCore が読んだものを使う)
+                try:
+                    LOC.feed(self.key, pkt)
+                except Exception:
+                    pass
             if LEDGER is not None:                    # 家計簿は char_core より先に(消えた品の番号を、消える前の持ち物から引く)
                 try:
                     LEDGER.feed(self.key, pkt)
@@ -1688,6 +1717,8 @@ SERVERS = server_core.Servers(log=print)   # どのサーバーの通信か(記�
 DMG = None     # dmg_core.DmgCore (被ダメの記録)
 MAPDB = None   # map_db.MapDB (試験: MD の中で歩いた記録から部屋・階の表を作り、階ごとの被ダメを貯める。この PC の「MDマップ.db」)
 MAPDB_FILE = os.path.join(DATA_HOME, "MDマップ.db")
+LOC = None     # loc_core.LocLog (道のり記録・試験)
+SCREEN = None  # screen_loc.ScreenLoc (画面の座標の読み取り・試験)
 OFFICIAL = None  # ro_official.Official (公式サイトから集めたモンスター情報)
 
 
@@ -2312,6 +2343,23 @@ def main():
     except Exception as e:
         print("[被ダメ] 使えません:", e)
         DMG = None
+
+    global LOC, SCREEN
+    try:
+        LOC = loc_core.LocLog(LOC_DIR, core, mode=lambda: str(_view_value("locRec", "md")), log=print)
+        if DMG is not None:
+            DMG.on_event = LOC.on_dmg                  # 被ダメ・状態異常・見かけたモンスターを、マップと座標つきで道のり記録にも残す
+    except Exception as e:
+        print("[道のり記録] 使えません:", e)
+        LOC = None
+    if LOC is not None and not args.replay:
+        try:
+            SCREEN = screen_loc.ScreenLoc(resource("screen_loc.json") or "", LOC, os.path.join(LOC_DIR, "画面の見本"),
+                                          enabled=lambda: bool(_view_value("locScreen", False)), log=print)
+            SCREEN.start()
+        except Exception as e:
+            print("[画面の座標] 使えません:", e)
+            SCREEN = None
 
     if args.replay:
         run_replay(core, args.replay)

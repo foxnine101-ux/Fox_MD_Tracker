@@ -129,6 +129,23 @@ if a.mapdb_demo:
                                         "kind": "魔法" if _f % 8 == 1 else "物理・近接", "dmg": 3000 + _f * 100})
         if _run == "d1":
             mt.MAPDB.pos(_run, "テスト", "prontera", 1, 1, True, "", now=_now + 1)
+import loc_core      # noqa: E402  道のり記録(試験)。記録は一時フォルダへ
+mt.LOC = loc_core.LocLog(os.path.join(T, "道のり記録"), core, mode=lambda: str(mt._view_value("locRec", "md")))
+mt.DMG.on_event = mt.LOC.on_dmg
+if os.environ.get("FOX_SEED_LOC"):      # 道のり(試験)タブの確認用: 見本の位置・被ダメ・画面の読み取りの成績を入れる
+    import struct as _st
+    _k = ("127.0.0.1", 1, "127.0.0.2", 2)
+    _c = core._c(_k); _c.update(aid=1, name=next(iter(core.chars), "テスト"), md="幻影の迷宮")
+    _p = _st.pack("<H", 0x0091) + b"1@le101".ljust(16, b"\0") + _st.pack("<HH", 120, 88)
+    core.feed(_k, _p); mt.LOC.feed(_k, _p)
+    for _d in ({"dmg": 5200, "kind": "魔法", "ele": "水"}, {"dmg": 3100, "kind": "物理・近接", "ele": "無"}, {"dmg": 4800, "kind": "魔法", "ele": "水"}):
+        mt.LOC.on_dmg("hit", _k, dict(_d, src="ドラウナー", skill="Mウォーターボール"))
+
+    class _FakeScreen(object):
+        def status(self):
+            return {"state": "run", "msg": "", "btn": 0.97, "read": [120, 88], "q": 0, "truth": [120, 88], "n": 412, "ok": 380, "ng": 2,
+                    "moving": 21, "nojudge": 3, "unread": 6, "jumps": 4, "saved": 2, "t": int(time.time())}
+    mt.SCREEN = _FakeScreen()
 print("chars:", len(core.chars), "sets:", len(mt.CHARS.sets), "保存先(一時):", T, flush=True)
 mt.start_live_server(core, threading.Lock(), {})
 print("ready: http://127.0.0.1:%d/" % a.port, flush=True)
