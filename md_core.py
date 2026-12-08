@@ -1029,6 +1029,8 @@ class MDCore(object):
                 old = ch["quests"].get(qid, {})
                 ch["quests"][qid] = {"end": int(end),
                                      "since": old.get("since") if old.get("end") == end else int(ref)}
+                if old.get("end") == end and old.get("entered"):
+                    ch["quests"][qid]["entered"] = old["entered"]     # 受けた瞬間を見ていた分だけ残す(一覧で初めて見たものはいつ受けたか分からない)
         elif kind == "sync":
             _, batch, now = item
             gone = [k for k in ch["quests"] if k not in batch]
@@ -1053,7 +1055,7 @@ class MDCore(object):
             if end > 0:
                 ref = qnow or now
                 self._meta(qid, end - ref)
-                ch["quests"][qid] = {"end": int(end), "since": int(ref)}
+                ch["quests"][qid] = {"end": int(end), "since": int(ref), "entered": int(ref)}   # entered = 受けた瞬間を見た(MD なら入場した日時)
                 self.log("[MD] {}: {} → {}".format(name, self.title(qid), _fmt(end)))
                 if "入場時間制限" in self.title(qid):      # 入場の記録のあとに届いた入場制限で、直前(60秒以内)の入場の MD の名前を見直す
                     for h in reversed(self.history):

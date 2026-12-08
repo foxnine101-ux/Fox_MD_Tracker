@@ -20,7 +20,7 @@ a = ap.parse_args()
 import md_tracker as mt, md_core, char_core, dmg_core
 T = tempfile.mkdtemp(prefix="fox_ui_")
 for k in ("CONFIG_FILE", "STATE_FILE", "CHAR_STATE_FILE", "DMG_FILE", "SKILL_FIX_FILE", "DMG_RAW_FILE", "LOG_FILE", "ACCOUNTS_FILE",
-          "NYAR_FIX_FILE", "SERVERS_FILE", "VIEW_SETTINGS_FILE", "ITEM_FIX_FILE", "SIM_CHARS_FILE", "OFFICIAL_FILE", "SANDBAG_FILE", "LANTERN_FILE", "MARKET_FILE", "SHARED_FILE", "LEDGER_FILE"):
+          "NYAR_FIX_FILE", "SERVERS_FILE", "VIEW_SETTINGS_FILE", "ITEM_FIX_FILE", "SIM_CHARS_FILE", "OFFICIAL_FILE", "SANDBAG_FILE", "LANTERN_FILE", "MARKET_FILE", "SHARED_FILE", "LEDGER_FILE", "KAIROU_FILE"):
     if hasattr(mt, k):
         setattr(mt, k, os.path.join(T, os.path.basename(getattr(mt, k))))
 if a.data:      # 計算機のスロット・家計簿も、本物の写しを一時フォルダに入れて読む(本物のファイルは書かない)
@@ -70,6 +70,16 @@ import zatta_core
 mt.SHARED = zatta_core.Shared(mt.SHARED_FILE)      # 受け取りは動かさない(見本だけ)
 if os.environ.get("FOX_SEED_INV"):
     mt.SHARED.merge([[501, 0, "", "", "", "n", zatta_core._day_ago(1), 12, 150, 120, 200], [607, 0, "", "", "", "n", zatta_core._day_ago(3), 4, 52000, 50000, 55000]])
+import kairou_core
+if os.environ.get("FOX_SEED_KAIROU"):      # 回廊タブの参加予定の見本(通信はしない。設定ずみ・受け取りずみの形だけ)
+    _d0 = time.strftime("%Y-%m-%d", time.gmtime(time.time() + 9 * 3600 - 2 * 86400))
+    _ds = [time.strftime("%Y-%m-%d", time.gmtime(time.mktime(time.strptime(_d0, "%Y-%m-%d")) + n * 86400 + 43200)) for n in range(14)]
+    _nm = [[], [{"name": "Fox", "team": "王城"}], [], [{"name": "Fox", "team": "王城"}, {"name": "Resi", "team": ""}, {"name": "テスト", "team": "教会"}]] + [[]] * 10
+    json.dump({"url": "https://example.invalid", "token": "sample-token", "guild": "123456789012345678", "t": int(time.time()), "err": "",
+               "data": {"today": _ds[2], "events": [{"id": "1", "title": "深淵の回廊", "note": "", "start_day": _d0, "url": "https://discord.com/channels/1/2/3",
+                                                      "days": [{"day": d, "time": "22:30" if i == 3 else "21:00", "count": len(_nm[i]), "names": _nm[i]} for i, d in enumerate(_ds)]}]}},
+              open(mt.KAIROU_FILE, "w", encoding="utf-8"), ensure_ascii=False)
+mt.KAIROU = kairou_core.Kairou(mt.KAIROU_FILE, log=print)
 import ledger_core
 mt.LEDGER = ledger_core.Ledger(mt.LEDGER_FILE, chars=mt.CHARS, md=core, log=print)
 if os.environ.get("FOX_SEED_INV"):      # 家計簿の見本

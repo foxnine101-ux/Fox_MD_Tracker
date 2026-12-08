@@ -451,6 +451,7 @@ function renderNow() {
   if (TAB === "anfancy") return void renderFancy(chars);
   if (TAB === "anprog") return void renderAnniv(chars, now);
   if (TAB === "anmuscle") return void renderMuscle(chars);
+  if (TAB_GROUPS.kairou && TAB_GROUPS.kairou.some(([k]) => k === TAB)) return void renderKairou(chars, now);      // 回廊(35_kairou.js)
   if (TAB === "inv") return renderInventory(chars);
   if (TAB === "resist") return renderResist(chars, now);
   if (TAB === "dmg") return renderDmg(chars, now);

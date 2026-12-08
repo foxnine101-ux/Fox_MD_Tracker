@@ -38,6 +38,7 @@ import guild_packet as gp   # 通信の切り分け(ギルドトラッカーと�
 import market_core          # 相場(公式ツールの露店の取引履歴。この PC だけに覚える)
 import zatta_core           # 身内の共有相場(RO相場自動記録が貯めたもの)を受け取るだけ
 import ledger_core          # 家計簿(ゼニーの増減と動いた品。この PC だけ)
+import kairou_core          # 深淵の回廊タブの参加予定(MD予定ボットの日付の募集を読むだけ)
 import death_probe          # 死亡の合図の調査(直近10秒の通信を、死んだかもしれないときだけ 死亡調査.txt に書く。この PC だけ)
 import md_core
 import muscle_core         # マッスルマーチ(24th)の20分サイクルと通知のタイミング
@@ -61,6 +62,7 @@ CHAR_STATE_FILE = os.path.join(DATA_HOME, "char_state.json")
 DMG_FILE = os.path.join(DATA_HOME, "被ダメ記録.json")
 MARKET_FILE = os.path.join(DATA_HOME, "相場.json")      # 相場(露店の取引履歴。この PC だけ。配らない)
 LEDGER_FILE = os.path.join(DATA_HOME, "家計簿.json")      # 家計簿(この PC だけ)
+KAIROU_FILE = os.path.join(DATA_HOME, "回廊の連携.json")      # 回廊タブの参加予定: MD予定ボットの住所・合言葉・受け取った分(この PC だけ・同期しない)
 SHARED_FILE = os.path.join(DATA_HOME, "共有相場.json")      # 身内の共有相場(受け取ったもの。この PC だけ)
 OFFICIAL_FILE = os.path.join(DATA_HOME, "公式モンスター.json")      # RO公式ツールから集めたモンスター情報(この PC だけ。配らない)
 LANTERN_FILE = os.path.join(DATA_HOME, "ランタンハント.json")      # ランタンの座標の一覧(利用者が貼り付けた・取り込んだもの。同梱しない・配らない)
@@ -381,6 +383,9 @@ def build_payload(core, history=100):
         qs = {str(q): v["end"] for q, v in ch["quests"].items()}
         used.update(ch["quests"].keys())
         chars[name] = {"seen": ch.get("seen", 0), "quests": qs}
+        entered = {str(q): v["entered"] for q, v in ch["quests"].items() if v.get("entered")}
+        if entered:
+            chars[name]["entered"] = entered      # クエストを受けた瞬間を見た時刻(MD なら入場した日時)。回廊タブの「最後に入った日時」に使う
         info = dict(core.char_info.get(name, {}))
         if info.get("account") is None and len(core.account_aids) == 1:
             info["account"] = next(iter(core.account_aids))   # アカウントが1つだけならそれ
@@ -685,6 +690,12 @@ def start_live_server(core, lock, cfg):
                     days = 0
                 out = LEDGER.view(days or None) if LEDGER is not None else {"rows": [], "names": {}, "kinds": {}, "t": 0}
                 return self._send(200, json.dumps(out, ensure_ascii=False), "application/json; charset=utf-8")
+            if path == "/api/kairou" and self._local_only():       # 回廊タブの参加予定。fetch=1 なら古いとき(5分)だけ取りにいく(合言葉は返さない)
+                if KAIROU is None:
+                    return self._send(200, b'{"off": true}', "application/json; charset=utf-8")
+                if "fetch=1" in self.path:
+                    KAIROU.refresh()
+                return self._send(200, json.dumps(KAIROU.view(), ensure_ascii=False), "application/json; charset=utf-8")
             if path == "/api/inv" and self._local_only():          # インベントリ(持ち物と倉庫)。タブを開いたときだけ読む
                 with lock:
                     out = CHARS.inv_view() if CHARS is not None else {"chars": {}, "stores": {}, "names": {}}
@@ -849,6 +860,20 @@ def start_live_server(core, lock, cfg):
                 else:
                     st = UPD.check()
                 return self._send(200, json.dumps(st, ensure_ascii=False), "application/json; charset=utf-8")
+            if self.path.split("?")[0] == "/api/kairou" and self._local_only():      # 回廊タブの参加予定: {do: "refresh"} で取り直し / {url, token, guild, clear} で設定(token が空なら前のまま)
+                try:
+                    n = int(self.headers.get("Content-Length") or 0)
+                    b = json.loads(self.rfile.read(min(n, 5000)).decode("utf-8"))
+                    if KAIROU is None or not isinstance(b, dict):
+                        raise ValueError("使えません")
+                    if b.get("do") == "refresh":
+                        KAIROU.refresh(force=True)
+                    else:
+                        KAIROU.configure(url=b.get("url"), token=b.get("token"), guild=b.get("guild"), clear_token=bool(b.get("clear")))
+                        print("[回廊] 参加予定の連携を設定しました(合言葉は{})".format("入っています" if KAIROU.d["token"] else "空です"))
+                    return self._send(200, json.dumps(KAIROU.view(), ensure_ascii=False), "application/json; charset=utf-8")
+                except (ValueError, TypeError) as e:
+                    return self._send(400, json.dumps({"error": str(e)}, ensure_ascii=False), "application/json; charset=utf-8")
             if self.path.split("?")[0] == "/api/muscle-test" and self._local_only():      # マッスルマーチ: 通知の試し打ち(Windows の通知が出るか確かめる)
                 tray_ = globals().get("TRAY")
                 ok = bool(tray_) and tray_.notify("通知のテストです。これが出ていれば、マッスルマーチの通知も出ます", "マッスルマーチ")
@@ -1563,6 +1588,7 @@ CHARS = None   # char_core.CharCore (あれば)
 MARKET = None  # market_core.Market
 SHARED = None  # zatta_core.Shared(身内の共有相場)
 LEDGER = None  # ledger_core.Ledger(家計簿)
+KAIROU = None  # kairou_core.Kairou(回廊タブの参加予定)
 PROBE = None   # death_probe.DeathProbe(死亡の合図の調査)
 
 
@@ -2266,6 +2292,12 @@ def main():
     except Exception as e:
         print("[家計簿] 使えません:", e)
         LEDGER = None
+    global KAIROU
+    try:
+        KAIROU = kairou_core.Kairou(KAIROU_FILE, log=print)
+    except Exception as e:
+        print("[回廊] 使えません:", e)
+        KAIROU = None
     global SHARED
     try:
         SHARED = zatta_core.Shared(SHARED_FILE, key=lambda: LIC.data_key("zatta") if LIC is not None else "", log=print,

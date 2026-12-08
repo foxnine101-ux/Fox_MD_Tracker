@@ -37,6 +37,9 @@ GitHubトークン.txt
 共有の結びつけ.json
 家計簿.json
 家計簿.json.tmp
+# 回廊タブの参加予定(MD予定ボットの合言葉が入る)
+回廊の連携.json
+回廊の連携.json.tmp
 
 # Divine Pride の API キー(開発者の手元だけ)
 api.txt
