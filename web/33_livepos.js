@@ -17,6 +17,7 @@ function renderLivePos() {
       <div style="margin-top:8px;display:flex;flex-wrap:wrap;gap:8px;align-items:center">
         <button id="lprec" class="ghost">● 記録を始める</button><button id="lpcsv" class="ghost">CSV で保存</button><button id="lpclr" class="ghost">記録を消す</button>
         <span id="lpn" class="muted"></span></div></div>
+    ${mdbBox()}
     <div id="lpmap" style="margin-top:10px"></div></div>`;
   $("#lp").onclick = (e) => {
     if (e.target.closest("#lprec")) { LP.rec = !LP.rec; lpRecBtn(); return; }
@@ -36,6 +37,7 @@ async function lpTick(g) {
   if (!document.hidden && !LP.busy) {
     LP.busy = true;
     try { await lpPoll(); } catch (e) { /* 通信できなければ前のまま */ } finally { LP.busy = false; }
+    mdbPoll();                                    // 階の表(34_mapdb.js)は3秒に1回
   }
   if (g === LP_GEN) LP.timer = setTimeout(() => lpTick(g), 1000);
 }
@@ -97,9 +99,77 @@ function lpPaint(force) {
   }
   if (LP.grid && (force || mp.dataset.cv !== sig)) { mp.dataset.cv = sig; lpDrawGrid(); }
   const tr = $("#lptr"), dot = $("#lpdot"); if (!tr || !dot) return;
+  const pl = !LP.grid && LP.img ? lpPlace(sz) : null;             // 公式画像: 置き方を歩いた所から自動で選ぶ
+  const svg = $("#lpsvg");
+  if (pl) {
+    const vb = `0 0 ${pl.W} ${pl.H}`; if (svg.getAttribute("viewBox") !== vb) svg.setAttribute("viewBox", vb);
+    const at = (x, y) => pl.xy(x + 0.5, y + 0.5);
+    tr.setAttribute("points", LP.trail.map(([x, y]) => at(x, y).join(",")).join(" "));
+    const [cx, cy] = at(p.x, p.y); dot.setAttribute("cx", cx); dot.setAttribute("cy", cy);
+    const k = Math.max(pl.W, pl.H); tr.setAttribute("stroke-width", k / 250); dot.setAttribute("r", k / 90); dot.setAttribute("stroke-width", k / 400);
+    info.insertAdjacentHTML("beforeend", `<div class="muted" style="margin-top:4px" title="画像の上で、歩いたマスが通れる所(背景でない色)に乗った割合。多いほうの置き方を使います">画像の置き方: ${pl.label}</div>`);
+    return;
+  }
+  const vb0 = `0 0 ${sz.w} ${sz.h}`; if (svg && svg.getAttribute("viewBox") !== vb0) svg.setAttribute("viewBox", vb0);
   const Y = (y) => sz.h - y;               // 上が北(y が大きいほう)
   tr.setAttribute("points", LP.trail.map(([x, y]) => `${x + 0.5},${Y(y) - 0.5}`).join(" "));
   dot.setAttribute("cx", p.x + 0.5); dot.setAttribute("cy", Y(p.y) - 0.5);
+}
+// ---- 公式のマップ画像の「どのピクセルが何マス目か」 ----
+// マップはマス目(横 w × 縦 h)。画像の大きさ W×H が分かれば、置き方は2通りの計算だけで決まる:
+//   引き伸ばし: 画像全体 = マップ全体(px = x/w×W、py = (h−y)/h×H)
+//   ミニマップ式: 長いほうの辺に合わせて縮め、短いほうは真ん中に寄せる(RO のミニマップの描き方。max = max(w,h)、px = ((max−w)/2 + x)×W/max、py = ((max−h)/2 + h − y)×H/max)
+// どちらかは、歩いたマス(必ず通れる所)が画像の「背景でない色」に何割乗るかで自動で選ぶ(30マス以上歩いてから。それまでは引き伸ばしで仮置き)。
+const LPI = { src: "", W: 0, H: 0, px: null, bg: null, busy: false };
+function lpImgData() {
+  if (LPI.src === LP.img || LPI.busy) return;
+  LPI.busy = true; const src = LP.img; const im = new Image();
+  im.onload = () => {
+    try {
+      const cv = document.createElement("canvas"); cv.width = im.naturalWidth; cv.height = im.naturalHeight;
+      const ctx = cv.getContext("2d"); ctx.drawImage(im, 0, 0);
+      LPI.px = ctx.getImageData(0, 0, cv.width, cv.height).data; LPI.W = cv.width; LPI.H = cv.height;
+      const c = (x, y) => { const o = (y * LPI.W + x) * 4; return [LPI.px[o], LPI.px[o + 1], LPI.px[o + 2], LPI.px[o + 3]]; };
+      LPI.bg = c(0, 0);                                          // 左上の隅の色 = 背景(外側)とみなす
+    } catch (e) { LPI.px = null; LPI.W = im.naturalWidth; LPI.H = im.naturalHeight; }
+    LPI.src = src; LPI.busy = false; lpPaint(true);
+  };
+  im.onerror = () => { LPI.src = src; LPI.busy = false; LPI.W = 0; };
+  im.src = "/mapimg/" + encodeURIComponent(src);
+}
+function lpPlaceFns(w, h, W, H) {
+  const m = Math.max(w, h);
+  return {
+    stretch: (x, y) => [x / w * W, (h - y) / h * H],
+    mini: (x, y) => [((m - w) / 2 + x) * W / m, ((m - h) / 2 + h - y) * H / m],
+  };
+}
+function lpPlace(sz) {
+  if (LPI.src !== LP.img) { lpImgData(); return null; }
+  if (!LPI.W || !LPI.H || !sz.known) return null;
+  const F = lpPlaceFns(sz.w, sz.h, LPI.W, LPI.H);
+  const pts = [...new Set(LP.trail.map(([x, y]) => x + "," + y))].map((k) => k.split(",").map(Number));
+  const score = {};
+  if (LPI.px && pts.length >= 30) {
+    const bg = LPI.bg;
+    for (const k of Object.keys(F)) {
+      let on = 0;
+      for (const [x, y] of pts) {
+        const [px, py] = F[k](x + 0.5, y + 0.5), ix = Math.floor(px), iy = Math.floor(py);
+        if (ix < 0 || iy < 0 || ix >= LPI.W || iy >= LPI.H) continue;
+        const o = (iy * LPI.W + ix) * 4, d = Math.abs(LPI.px[o] - bg[0]) + Math.abs(LPI.px[o + 1] - bg[1]) + Math.abs(LPI.px[o + 2] - bg[2]) + Math.abs(LPI.px[o + 3] - bg[3]);
+        if (d > 40) on++;
+      }
+      score[k] = on / pts.length;
+    }
+  }
+  const sure = score.stretch !== undefined && Math.abs(score.stretch - score.mini) >= 0.1;
+  const mode = sure ? (score.mini > score.stretch ? "mini" : "stretch") : "stretch";
+  const name = { stretch: "画像全体に引き伸ばし", mini: "ミニマップ式（長い辺に合わせて中央寄せ）" };
+  const label = sz.w === sz.h ? "正方形のマップなので、どちらの置き方でも同じ" :
+    score.stretch === undefined ? `${name.stretch}（仮。歩いたマスが30を超えたら自動で確かめます・いま ${pts.length}）` :
+      `${name[mode]}${sure ? "" : "（差が小さいので仮）"}　通れる所に乗った割合: 引き伸ばし ${Math.round(score.stretch * 100)}%・ミニマップ式 ${Math.round(score.mini * 100)}%`;
+  return { W: LPI.W, H: LPI.H, xy: F[mode], label, mode };
 }
 function lpCsv() {
   if (!LP.log.length) { alert("記録がありません。「記録を始める」を押してから動いてください。"); return; }

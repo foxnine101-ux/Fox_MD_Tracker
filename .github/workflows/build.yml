@@ -51,7 +51,7 @@ jobs:
             --add-data "app.html;." --add-data "web;web" `
             --add-data "packet_lengths.json;." --add-data "id2name.json;." --add-data "ratorio_cdn;ratorio_cdn" `
             --add-data "tray.png;." --add-data "icon.ico;." --add-data "skill_names.json;." --add-data "skill_tree.json;." --add-data "skill_info.json;." --add-data "gear_info.json;." --add-data "mob_info.json;." --add-data "mob_ids.json;." --add-data "skill_hits.json;." --add-data "skill_counter.json;." --add-data "ail_counter.json;." --add-data "item_names_fix.json;." --add-data "calc_data.json;." --add-data "item_link.json;." --add-data "lantern_seed.bin;." --add-data "option_names.json;." `
-            --hidden-import edition `
+            --hidden-import edition --hidden-import map_db --hidden-import md_pack --hidden-import sqlite3 `
             --hidden-import scapy.all --collect-submodules scapy --hidden-import pystray._win32 `
             --collect-all webview --collect-data certifi --hidden-import certifi --hidden-import netutil --hidden-import update_sign --hidden-import clr md_tracker.py
           New-Item -ItemType Directory -Force pkg\Fox_MD_Tracker | Out-Null
@@ -69,7 +69,7 @@ jobs:
             --add-data "app.html;." --add-data "web;web" --add-data "live.html;." `
             --add-data "packet_lengths.json;." --add-data "id2name.json;." --add-data "ratorio_cdn;ratorio_cdn" `
             --add-data "tray.png;." --add-data "icon.ico;." --add-data "skill_names.json;." --add-data "skill_tree.json;." --add-data "skill_info.json;." --add-data "gear_info.json;." --add-data "mob_info.json;." --add-data "mob_ids.json;." --add-data "skill_hits.json;." --add-data "skill_counter.json;." --add-data "ail_counter.json;." --add-data "item_names_fix.json;." --add-data "calc_data.json;." --add-data "item_link.json;." --add-data "lantern_seed.bin;." --add-data "option_names.json;." `
-            --hidden-import edition `
+            --hidden-import edition --hidden-import map_db --hidden-import md_pack --hidden-import sqlite3 `
             --hidden-import scapy.all --collect-submodules scapy --hidden-import pystray._win32 `
             --collect-all webview --collect-data certifi --hidden-import certifi --hidden-import netutil --hidden-import update_sign --hidden-import clr md_tracker.py
 

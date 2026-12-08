@@ -15,6 +15,7 @@ ap = argparse.ArgumentParser()
 ap.add_argument("--data", default="")
 ap.add_argument("--ratorio", default="")
 ap.add_argument("--port", type=int, default=18788)
+ap.add_argument("--mapdb-demo", action="store_true", help="階の表(試験)に作りものの塔(25階・2回分・被ダメつき)を入れる")
 a = ap.parse_args()
 
 import md_tracker as mt, md_core, char_core, dmg_core
@@ -109,6 +110,25 @@ mt.DMG.mob_ids = dmg_core.load_mob_ids(mt.resource("mob_ids.json") or "")
 if rd("被ダメ記録.json"):
     mt.DMG.restore(rd("被ダメ記録.json"))
     mt.DMG.remap_sets(mt.CHARS.set_map)
+import map_db
+mt.MAPDB = map_db.MapDB(os.path.join(T, "MDマップ.db"))           # 階の表(試験)。一時フォルダ
+if a.mapdb_demo:
+    import random
+    _now = time.time() - 7200
+    for _run, _seed in (("d1", 1), ("d2", 2)):
+        _r = random.Random(_seed)
+        for _f in range(25):
+            _x0, _y0 = 10 + (_f % 5) * 36, 10 + (_f // 5) * 36
+            _x, _y = _x0 + 2, _y0 + 2
+            _now += 1; mt.MAPDB.pos(_run, "テスト", "1@tower", _x, _y, True, "ネバーエンドタワー(作りもの)", now=_now)
+            for _i in range(5):
+                _x = min(_x0 + 29, max(_x0, _x + _r.randint(-3, 10))); _y = min(_y0 + 29, max(_y0, _y + _r.randint(-3, 10)))
+                _now += 1; mt.MAPDB.pos(_run, "テスト", "1@tower", _x, _y, False, "ネバーエンドタワー(作りもの)", now=_now)
+                if _run == "d1" and _f % 4 == 1:
+                    mt.MAPDB.hit(_run, {"t": int(_now), "src": "作りものの敵%d" % _f, "skill": "ソウルストライク" if _f % 8 == 1 else "", "ele": "念" if _f % 8 == 1 else "無",
+                                        "kind": "魔法" if _f % 8 == 1 else "物理・近接", "dmg": 3000 + _f * 100})
+        if _run == "d1":
+            mt.MAPDB.pos(_run, "テスト", "prontera", 1, 1, True, "", now=_now + 1)
 print("chars:", len(core.chars), "sets:", len(mt.CHARS.sets), "保存先(一時):", T, flush=True)
 mt.start_live_server(core, threading.Lock(), {})
 print("ready: http://127.0.0.1:%d/" % a.port, flush=True)
