@@ -126,7 +126,7 @@ if a.mapdb_demo:
                 _now += 1; mt.MAPDB.pos(_run, "テスト", "1@tower", _x, _y, False, "ネバーエンドタワー(作りもの)", now=_now)
                 if _run == "d1" and _f % 4 == 1:
                     mt.MAPDB.hit(_run, {"t": int(_now), "src": "作りものの敵%d" % _f, "skill": "ソウルストライク" if _f % 8 == 1 else "", "ele": "念" if _f % 8 == 1 else "無",
-                                        "kind": "魔法" if _f % 8 == 1 else "物理・近接", "dmg": 3000 + _f * 100})
+                                        "kind": "魔法" if _f % 8 == 1 else "物理・近接", "dmg": 3000 + _f * 100, "gear": "mGA"})      # mGA = FOX_SEED_GUARD の装備セット A(一緒に使うと「減らせそうな装備」が出る)
         if _run == "d1":
             mt.MAPDB.pos(_run, "テスト", "prontera", 1, 1, True, "", now=_now + 1)
 import loc_core      # noqa: E402  道のり記録(試験)。記録は一時フォルダへ
@@ -146,6 +146,25 @@ if os.environ.get("FOX_SEED_LOC"):      # 道のり(試験)タブの確認用: �
             return {"state": "run", "msg": "", "btn": 0.97, "read": [120, 88], "q": 0, "truth": [120, 88], "n": 412, "ok": 380, "ng": 2,
                     "moving": 21, "nojudge": 3, "unread": 6, "jumps": 4, "saved": 2, "t": int(time.time())}
     mt.SCREEN = _FakeScreen()
+if os.environ.get("FOX_SEED_GUARD"):      # 「対策」タブの確認用: 登録した装備セット3つ・2つの場所の被ダメ・倒れた記録・いまの装備
+    _n = "テスト"
+    _shirt = lambda c=None: {"itemId": 2302, "name": "コットンシャツ", "wear": 16, "refine": 0, "cards": [{"id": c}] if c else []}
+    for _sid, _tag, _it in (("mGA", "A", _shirt()), ("mGB", "B", _shirt(4047)), ("mGC", "C", _shirt(27087))):      # 素 / 念鎧 / 念70%
+        mt.CHARS.sets[_sid] = {"items": [_it], "tag": _tag, "first": 1, "chars": {_n: {"t": 1}}}
+    mt.CHARS.chars[_n] = {"stats": {}, "derived": {"MaxHP": 30000}, "statusPoint": None, "equips": [_shirt()], "updated": int(time.time()),
+                          "cur_set": "mGA", "cur_shadow": ""}
+    _t = int(time.time())
+    _row = lambda n, s, mx, t, near=0, far=0: [n, s, mx, t, n, near, far, t, 0, 0, 0, 0]
+    mt.DMG.seen.update({"13": {"n": 9, "max": 18000, "last": _t - 300, "lv": 10}, "0": {"n": 30, "max": 9000, "last": _t - 200}})
+    _w1, _w2 = "MD 2@tower", "MD 1@gef"
+    mt.DMG.stats[_n] = {_w1: {"ウィスパー|ソウルストライク": _row(9, 120000, 18000, _t - 300), "オークヒーロー|通常攻撃": _row(30, 150000, 9000, _t - 200, near=150000)},
+                        _w2: {"オークヒーロー|通常攻撃": _row(10, 40000, 6000, _t - 90000, near=40000)}}
+    mt.DMG.gstats[_n] = {_w1: {"mGA": {"ウィスパー|ソウルストライク": _row(7, 110000, 18000, _t - 300), "オークヒーロー|通常攻撃": _row(30, 150000, 9000, _t - 200, near=150000)},
+                               "mGC": {"ウィスパー|ソウルストライク": _row(2, 10000, 5400, _t - 4000)}},
+                         _w2: {"mGB": {"オークヒーロー|通常攻撃": _row(10, 40000, 6000, _t - 90000, near=40000)}}}
+    mt.DMG.deaths.append({"t": _t - 250, "char": _n, "where": _w1, "hp": 1, "maxhp": 30000, "over": 0, "cause": "ウィスパー", "gear": "mGA",
+                          "hits": [[-6, "オークヒーロー", "通常攻撃", 9000, 1], [-3, "ウィスパー", "ソウルストライク", 18000, 1], [-1, "ウィスパー", "ソウルストライク", 16000, 1]],
+                          "trace": [[-8, 30000], [-6, 21000], [-3, 3000]], "revive": None})
 print("chars:", len(core.chars), "sets:", len(mt.CHARS.sets), "保存先(一時):", T, flush=True)
 mt.start_live_server(core, threading.Lock(), {})
 print("ready: http://127.0.0.1:%d/" % a.port, flush=True)

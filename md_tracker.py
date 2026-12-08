@@ -46,6 +46,7 @@ import muscle_core         # マッスルマーチ(24th)の20分サイクルと�
 import quest_names
 import server_core          # どのサーバー(ワールド)の通信か。記録しないサーバーを読み飛ばす
 import ratorio_core         # ROラトリオHub(計算機)をフォークから取り込んで配る
+import guard_core           # 「対策」: その場所で死なない装備を着ていたか・いま着ているか・次はどれか(被ダメを装備の軽減で割り戻して比べる)
 import loc_core             # 道のり記録(試験): MD の中のマップ移動・座標・被ダメを1行ずつ残す(この PC だけ)
 import screen_loc           # 画面の座標の読み取り(試験): ミニマップ下の座標を画面から読んで、通信の座標と比べる
 try:
@@ -544,40 +545,284 @@ def _set_label(sid):
     return " + ".join(out)
 
 
+def _guard_prof(gid, cache=None):
+    """装備ID(「装備セット+シャドウセット」も)→ 軽減のまとめ(char_core.items_profile)。分からない ID は None。"""
+    if CHARS is None or not gid:
+        return None
+    if cache is not None and gid in cache:
+        return cache[gid]
+    main, _, sh = str(gid).partition("+")
+    m = CHARS.sets.get(main)
+    p = None
+    if m is not None:
+        items = list(m.get("items") or [])
+        s = CHARS.shadows.get(sh) if sh else None
+        if not sh or s is not None:
+            items += list((s or {}).get("items") or [])
+            try:
+                p = CHARS.items_profile(items)
+                if not p.get("armor"):
+                    p["armor"] = "無"
+            except Exception:
+                p = None
+    if cache is not None:
+        cache[gid] = p
+    return p
+
+
+def _guard_cands(name, extra=(), cache=None):
+    """比べる装備: 手で登録した装備セット × 登録したシャドウセット(そのキャラが着たことのあるもの。無ければ登録したもの全部)
+    + extra(その場所で実際に着ていた装備など)。[{"id", "label", "prof", "tag": 登録ずみか}]"""
+    if CHARS is None:
+        return []
+
+    def pick(table):
+        reg = [sid for sid, st in table.items() if st.get("tag")]
+        mine = [sid for sid in reg if name and name in (table[sid].get("chars") or {})]
+        return mine or reg
+    mains, shads = pick(CHARS.sets), pick(CHARS.shadows) or [""]
+    ids = []
+    for m in mains:
+        for s in shads:
+            ids.append(char_core.combo_id(m, s))
+    for g in extra:
+        if g and g not in ids:
+            ids.append(g)
+    out = []
+    for g in ids:
+        p = _guard_prof(g, cache)
+        if p is None:
+            continue
+        main = str(g).split("+")[0]
+        out.append({"id": g, "label": _set_label(g), "tag": bool((CHARS.sets.get(main) or {}).get("tag")), "prof": p})
+    return out
+
+
+def _guard_rows(names, place):
+    """dmg_core の記録から、整えた場所の名前 place の行: [{gear, src, skill, kind, ele, mob, n, sum, max, near, far}]。
+    装備セットごとの記録(gstats)と、装備の記録が無い分(stats − gstats)。"""
+    kinds, mobs = DMG.kinds(), DMG.mob_view()
+    rows, used = [], {}
+    for c in names:
+        tot = {}
+        for w, d in (DMG.stats.get(c) or {}).items():
+            if DMG.canon_where(w) != place:
+                continue
+            for k, v in d.items():
+                x = tot.setdefault(k, [0, 0, 0, 0, 0])
+                x[0] += v[0]
+                x[1] += v[1]
+                x[2] = max(x[2], v[2])
+                x[3] += v[5] if len(v) > 6 else 0
+                x[4] += v[6] if len(v) > 6 else 0
+        for w, d in (DMG.gstats.get(c) or {}).items():
+            if DMG.canon_where(w) != place:
+                continue
+            for gid, g in d.items():
+                u = used.setdefault(gid, {"n": 0, "sum": 0, "last": 0, "chars": set()})
+                for k, v in g.items():
+                    who, _, skill = k.partition("|")
+                    kind, ele = (kinds.get(skill) or ["", ""])[:2]
+                    rows.append({"gear": gid, "src": who, "skill": skill, "kind": kind, "ele": ele, "mob": mobs.get(who) or {},
+                                 "n": v[0], "sum": v[1], "max": v[2], "near": v[5] if len(v) > 6 else 0, "far": v[6] if len(v) > 6 else 0})
+                    u["n"] += v[0]
+                    u["sum"] += v[1]
+                    u["last"] = max(u["last"], v[3])
+                    u["chars"].add(c)
+                    x = tot.get(k)
+                    if x:
+                        x[0] -= v[0]
+                        x[1] -= v[1]
+                        x[3] -= v[5] if len(v) > 6 else 0
+                        x[4] -= v[6] if len(v) > 6 else 0
+        for k, x in tot.items():
+            if x[1] <= 0:
+                continue
+            who, _, skill = k.partition("|")
+            kind, ele = (kinds.get(skill) or ["", ""])[:2]
+            rows.append({"gear": "", "src": who, "skill": skill, "kind": kind, "ele": ele, "mob": mobs.get(who) or {},
+                         "n": max(x[0], 1), "sum": x[1], "max": x[2], "near": max(x[3], 0), "far": max(x[4], 0)})
+    return rows, used
+
+
+def _guard_places(names):
+    """被ダメの記録がある場所(整えた名前)と、最後に受けた時刻。"""
+    out = {}
+    for c in names:
+        for w, d in (DMG.stats.get(c) or {}).items():
+            p = DMG.canon_where(w)
+            if p == "不明":
+                continue
+            out[p] = max(out.get(p, 0), max((v[3] for v in d.values()), default=0))
+    return out
+
+
+def _guard_now_gear(name, cache):
+    """いま(最後に見た)着ている装備: (ID, 名前, 軽減のまとめ)。全部の場所がうまっていなくても、着ている物から出す。"""
+    ch = (CHARS.chars.get(name) if CHARS is not None else None) or {}
+    if not ch.get("equips"):
+        return "", "", None
+    gid = char_core.combo_id(ch.get("cur_set") or "", ch.get("cur_shadow") or "") if ch.get("cur_set") else ""
+    p = _guard_prof(gid, cache) if gid else None
+    if p is None:
+        try:
+            p = CHARS.items_profile([it for it in ch.get("equips") or [] if it.get("wear")])
+            p["armor"] = p.get("armor") or "無"
+        except Exception:
+            p = None
+    return gid, (_set_label(gid) if gid else "いまの装備（セットとして登録されていない）"), p
+
+
+def _guard_char_place(core, name):
+    """そのキャラがいまいる場所(整えた名前)。ログインしていなければ ""。"""
+    for key, c in list(core.conn.items()):
+        if c.get("name") == name and c.get("map"):
+            return DMG.canon_where(DMG._where(key))
+    return ""
+
+
+def _guard_view(core, name, place):
+    """「対策」タブ: name(""= 全キャラ)・place(""= いまいる場所か最後に被ダメを受けた場所)。"""
+    if DMG is None or CHARS is None:
+        return {"off": 1}
+    table = CALC_DATA.get("ele") or {}
+    names = [name] if name else sorted(DMG.stats)
+    places = _guard_places(names)
+    here = _guard_char_place(core, name) if name else ""
+    if not place or place not in places:
+        place = here if here in places else (max(places, key=places.get) if places else "")
+    cache = {}
+    out = {"char": name, "place": place, "here": here, "places": sorted(places.items(), key=lambda kv: -kv[1]),
+           "live": name in [n for n in core.currents.values() if n]}
+    gid_now, label_now, prof_now = _guard_now_gear(name, cache) if name else ("", "", None)
+    maxhp = ((CHARS.chars.get(name) or {}).get("derived") or {}).get("MaxHP") if name else None
+    out["maxhp"] = maxhp if isinstance(maxhp, int) and maxhp > 0 else None
+    if not place:
+        return out
+    rows, used = _guard_rows(names, place)
+    cands = _guard_cands(name, list(used), cache)
+    profs = {g: _guard_prof(g, cache) for g in used}
+    profs = {g: p for g, p in profs.items() if p is not None}
+    if prof_now is not None:
+        cands = [c for c in cands if c["id"] != gid_now] + [{"id": gid_now or "_now", "label": label_now, "tag": True, "prof": prof_now, "now": True}]
+    ev = guard_core.evaluate(rows, cands, table, profs)
+    used_l = sorted(([g, u["n"], u["sum"], u["last"]] for g, u in used.items()), key=lambda x: -x[1])
+    for c in ev["cands"]:
+        u = used.get(c["id"]) or {}
+        c["n"] = u.get("n", 0)
+        c["last"] = u.get("last", 0)
+        p = c.pop("prof")
+        c["armor"], c["res"] = p.get("armor") or "無", p.get("res") or {}
+        c["_p"] = p
+    ranked = [c for c in ev["cands"] if c.get("tag") or c.get("n")]
+    best = next((c for c in ranked if not c.get("now")), None) or (ranked[0] if ranked else None)
+    nowc = next((c for c in ranked if c.get("now")), None)
+    most = next((c for c in ranked if used_l and c["id"] == used_l[0][0]), None)
+    for top in ev["top"]:
+        top["best"] = guard_core.hit_under(top, best["_p"], table) if best else None
+        top["now"] = guard_core.hit_under(top, nowc["_p"], table) if nowc else None
+        top["most"] = guard_core.hit_under(top, most["_p"], table) if most else None
+    if nowc and best:
+        mark, why = guard_core.judge(nowc["cut"], best["cut"])
+        out["judge"] = {"mark": mark, "why": why, "now": nowc["cut"], "best": best["cut"], "same": nowc["id"] == best["id"] or nowc["cut"] >= best["cut"]}
+        out["gaps"] = guard_core.gaps(ev["share"], nowc["_p"], best["_p"], table)
+    if most and best:
+        out["most_gaps"] = guard_core.gaps(ev["share"], most["_p"], best["_p"], table)
+    # 死亡: この場所で死んだときの装備と、いちばん良い装備なら直前の被ダメがいくつだったか(回復は数えない目安)
+    deaths = []
+    kinds, mobs = DMG.kinds(), DMG.mob_view()
+    for r in reversed(DMG.deaths):
+        if (name and r.get("char") != name) or DMG.canon_where(r.get("where") or "") != place:
+            continue
+        g = r.get("gear") or ""
+        gp = _guard_prof(g, cache) if g else None
+        start = next((x[1] for x in r.get("trace") or [] if x[1] and x[1] > 1), None) or r.get("maxhp")
+        d = {"t": r["t"], "char": r.get("char"), "gear": g, "gear_label": _set_label(g) if g else "", "hp": r.get("hp"), "maxhp": r.get("maxhp"),
+             "start": start, "fixed": 0, "hits": len(r.get("hits") or [])}
+        real, est, skip = guard_core.survive(r.get("hits"), gp, best["_p"] if best else None, mobs, kinds, table, start) if best and gp else (sum(h[3] or 0 for h in r.get("hits") or []), None, None)
+        d.update(real=real, est=est, skip=skip, best=best["label"] if best else "")
+        if est is not None and start:
+            d["live"] = est < start
+        deaths.append(d)
+        if len(deaths) >= 5:
+            break
+    out["deaths"] = deaths
+    # 状態異常(この場所・全キャラ。dmg_core の「この場所の対策」)と、いまの装備に対策が入っているか(名前で見る目安)
+    try:
+        pg = DMG.place_guide(place)
+    except Exception:
+        pg = {}
+    worn = []
+    ch = CHARS.chars.get(name) if name else None
+    for it in (CHARS._worn(ch) if ch else []):
+        v = CHARS._item_view(it)
+        worn.append(v.get("name") or "")
+        worn += [c.get("name") or "" for c in v.get("cards") or []]
+    ails = []
+    for a in pg.get("got") or []:
+        cnt = (pg.get("counter") or {}).get(a.get("label")) or []
+        have = sorted({c[1] for c in cnt if c[1] and any(c[1] in w for w in worn if w)})
+        ails.append({"name": a["name"], "label": a.get("label"), "n": a["n"], "src": a.get("src", [])[:3], "have": have, "counter": [c[:3] for c in cnt[:6]]})
+    out["ails"] = ails
+    for c in ev["cands"]:
+        c.pop("_p", None)
+    out["eval"] = ev
+    out["best"] = best["id"] if best else ""
+    out["nowid"] = nowc["id"] if nowc else ""
+    out["most"] = most["id"] if most else ""
+    out["used"] = used_l[:8]
+    return out
+
+
+def _guard_overview(core, name):
+    """全部の場所: いちばん良い装備・よく着ていた装備・その差。"""
+    if DMG is None or CHARS is None:
+        return []
+    table = CALC_DATA.get("ele") or {}
+    names = [name] if name else sorted(DMG.stats)
+    cache, out = {}, []
+    for place, last in sorted(_guard_places(names).items(), key=lambda kv: -kv[1]):
+        rows, used = _guard_rows(names, place)
+        cands = _guard_cands(name, list(used), cache)
+        profs = {g: p for g, p in ((g, _guard_prof(g, cache)) for g in used) if p is not None}
+        ev = guard_core.evaluate(rows, cands, table, profs)
+        if not ev["raw"]:
+            out.append({"place": place, "last": last, "total": ev["total"], "none": 1})
+            continue
+        most = max(used, key=lambda g: used[g]["n"]) if used else ""
+        ranked = [c for c in ev["cands"] if c.get("tag") or c["id"] in used]
+        b = ranked[0] if ranked else None
+        m = next((c for c in ev["cands"] if c["id"] == most), None)
+        out.append({"place": place, "last": last, "total": ev["total"], "best": b["label"] if b else "", "best_cut": b["cut"] if b else None,
+                    "most": m["label"] if m else "", "most_cut": m["cut"] if m else None, "share": ev["share"][:3]})
+    return out
+
+
 def _gear_hint(rooms):
-    """階(部屋)ごとの被ダメの属性の割合から、登録した装備セット・シャドウセットのうち、耐性で多く減らせそうなものを並べる。
-    目安 = Σ(その属性の割合 × 耐性%)。鎧の属性(属性の相性表)・DEF・MDEF・種族やサイズの軽減は入れていない(未対応)。固定ダメージ・属性なしは数えない。"""
+    """階(部屋)ごとの被ダメから、登録した装備セット(+シャドウセット)のうち、受けたダメージを多く減らせそうなものを並べる。
+    考え方は「対策」タブ(guard_core)と同じ: 当たったときの装備の軽減で割り戻し、別の装備の軽減(鎧の属性の相性・属性耐性・種族・サイズ・ボス・遠距離・魔法)をかけ直す。
+    DEF・MDEF・ステータスは入れていない。固定ダメージ・属性なしは比べない。"""
     if CHARS is None:
         return
-    cand = []
-    for kind, table in (("main", CHARS.sets), ("shadow", CHARS.shadows)):
-        for sid, st in table.items():
-            if not st.get("tag"):
-                continue                               # 手で登録した装備セットだけ(履歴は数が多いので出さない)
-            try:
-                prof = CHARS.items_profile(st.get("items"))
-            except Exception:
-                continue
-            cand.append((kind, sid, st.get("tag") or "", st.get("name") or st.get("auto") or "", prof.get("res") or {}))
+    table = CALC_DATA.get("ele") or {}
+    mobs = DMG.mob_view() if DMG is not None else {}
+    cache = {}
+    cands = _guard_cands("", (), cache)
     for f in rooms:
-        tot, by = 0, {}
-        for d in f.get("dmg") or []:
-            if d["kind"] == "固定" or not d["ele"] or d["ele"] == "属性なし":
-                continue
-            by[d["ele"]] = by.get(d["ele"], 0) + d["sum"]
-            tot += d["sum"]
-        if not tot:
-            continue
-        f["share"] = sorted(([e, round(v * 100 / tot)] for e, v in by.items()), key=lambda x: -x[1])
-        rank = {"main": [], "shadow": []}
-        for kind, sid, tag, name, res in cand:
-            cut = sum(v / tot * min(res.get(e, 0), 100) for e, v in by.items())
-            if cut > 0:
-                rank[kind].append({"sid": sid, "tag": tag, "name": name, "cut": round(cut, 1),
-                                   "res": {e: res[e] for e in by if res.get(e)}})
-        f["hint"] = {k: sorted(v, key=lambda x: -x["cut"])[:3] for k, v in rank.items()}
+        rows = [{"gear": g, "src": src, "skill": sk, "kind": kind, "ele": ele, "mob": mobs.get(src) or {}, "n": n, "sum": s, "max": mx}
+                for g, src, sk, ele, kind, n, s, mx in f.pop("rows", [])]
         for g in f.get("gear") or []:
             g["label"] = _set_label(g["gear"])
+        if not rows:
+            continue
+        profs = {g: p for g, p in ((r["gear"], _guard_prof(r["gear"], cache)) for r in rows) if p is not None}
+        ev = guard_core.evaluate(rows, cands, table, profs)
+        by = {}
+        for e, _, p in ev["share"]:
+            by[e] = by.get(e, 0) + p
+        f["share"] = sorted(([e, p] for e, p in by.items()), key=lambda x: -x[1])
+        f["hint"] = {"main": [{"sid": c["id"], "tag": c["label"], "name": "", "cut": c["cut"], "res": {}} for c in ev["cands"][:3] if c["cut"] > 0], "shadow": []}
+        f["eval_raw"] = ev["raw"]
 
 
 VIEW_SETTINGS_FILE = os.path.join(DATA_HOME, "表示の設定.json")   # ローカル表示の設定(MDの分類・キャラの並び など)
@@ -903,6 +1148,14 @@ def start_live_server(core, lock, cfg):
             if path == "/api/mapgrid":             # 試験: マップの通れる所の図(この PC の .gat から。配らない)
                 q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
                 return self._send(200, json.dumps(_gat_grid((q.get("map") or [""])[0]) or {}, ensure_ascii=False), "application/json; charset=utf-8")
+            if path == "/api/guard":               # 「対策」タブ: その場所で死なない装備を着ていたか・いま着ているか・次はどれか(guard_core)
+                q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+                nm, pl = (q.get("char") or [""])[0], (q.get("place") or [""])[0]
+                with lock:
+                    out = _guard_view(core, nm, pl)
+                    if (q.get("all") or [""])[0]:
+                        out["all"] = _guard_overview(core, nm)
+                return self._send(200, json.dumps(out, ensure_ascii=False), "application/json; charset=utf-8")
             if path == "/api/mapdb":               # 試験: マップの DB(いまの部屋・階、MD ごとの表、階ごとの被ダメと装備の目安)
                 q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
                 if MAPDB is None:

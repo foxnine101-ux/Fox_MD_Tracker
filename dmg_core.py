@@ -908,7 +908,12 @@ class DmgCore(object):
                 cause = "自傷（{}）".format(top[3])
         else:
             cause = "被ダメ以外（毒・アイテム・状態異常など。被ダメの通信が無かった）"
+        try:
+            gp = self.gear(name) if self.gear else None        # 死んだときの装備(「対策」タブで、別の装備なら耐えたかを見る)
+        except Exception:
+            gp = None
         rec = {"t": int(now), "char": name, "where": self._where(key), "hp": last_hp[2] if last_hp else None, "maxhp": d["maxhp"] or None,
+               "gear": (gp or {}).get("sid") or "",
                "over": over, "cause": cause,
                "hits": [[round(h[1] - now, 2), h[2], h[3], h[4], h[5]] for h in hits[-12:]],
                "trace": [[round(x[1] - now, 2), x[2]] for x in d["hp"] if x[1] >= lo][-15:], "revive": 0}
