@@ -390,6 +390,10 @@ class MapDB(object):
                     f = floors.get(rid)
                     if f:
                         f["gear"].append({"gear": gear, "n": n, "sum": s})
+                for rid, gear, src, skill, ele, kind, n, s, mx in q("SELECT rid, gear, src, skill, ele, kind, COUNT(*), SUM(dmg), MAX(dmg) FROM hits WHERE md=? GROUP BY rid, gear, src, skill, ele, kind", (md,)):
+                    f = floors.get(rid)
+                    if f is not None:
+                        f.setdefault("rows", []).append([gear or "", src or "", skill or "", ele or "", kind or "", n, s, mx])   # 装備の目安(md_tracker._gear_hint)用。画面には出さない
                 for rid, ail, n in q("SELECT rid, ail, COUNT(*) FROM ails WHERE md=? GROUP BY rid, ail", (md,)):
                     f = floors.get(rid)
                     if f:

@@ -328,7 +328,7 @@ function when(t) {
 const TABS = [["weekly", "週次"], ["daily", "デイリー"], ["other", "クエスト"], ["battle", "バトル"], ["anniv", "アニバ"], ["chars", "キャラ"], ["simu", "シミュ"], ["event", "イベント"], ["inv", "インベントリ"]];   // 入場履歴・設定は見出しの歯車(⚙)のメニューから。ニャル様・ハロウィンは「イベント」のサブタブ
 // まとめたタブ: 見出しには「バトル」「シミュ」だけを出し、中の画面は今までの名前(TAB = "resist" など)のまま。
 // ほかの画面からの飛び先(TAB = "gsets" / "dmg" / "sim" …)はそのまま動き、どのまとめに入るかは TAB_GROUPS で決まる
-const TAB_GROUPS = { anniv: [["anfancy", "ファンシー"], ["anprog", "夏美・ファロス"], ["anmuscle", "マッスルマーチ"]], battle: [["resist", "耐性"], ["dmg", "被ダメ"], ["mons", "モンスター"], ["gsets", "装備セット"], ["loc", "道のり(試験)"]], simu: [["sim", "計算機"], ["calc", "ラトリオ"]] };
+const TAB_GROUPS = { anniv: [["anfancy", "ファンシー"], ["anprog", "夏美・ファロス"], ["anmuscle", "マッスルマーチ"]], battle: [["guard", "対策"], ["resist", "耐性"], ["dmg", "被ダメ"], ["mons", "モンスター"], ["gsets", "装備セット"], ["loc", "道のり(試験)"]], simu: [["sim", "計算機"], ["calc", "ラトリオ"]] };
 const tabGroupOf = (k) => Object.keys(TAB_GROUPS).find((g) => TAB_GROUPS[g].some(([x]) => x === k)) || "";
 function tabResolve() {      // 見出しの「バトル」「シミュ」を押した = そのまとめで最後に見ていた画面へ
   const g = TAB_GROUPS[TAB];
@@ -453,6 +453,7 @@ function renderNow() {
   if (TAB === "anmuscle") return void renderMuscle(chars);
   if (TAB_GROUPS.kairou && TAB_GROUPS.kairou.some(([k]) => k === TAB)) return void renderKairou(chars, now);      // 回廊(35_kairou.js)
   if (TAB === "inv") return renderInventory(chars);
+  if (TAB === "guard") return renderGuard(chars);          // 対策(37_guard.js)
   if (TAB === "resist") return renderResist(chars, now);
   if (TAB === "dmg") return renderDmg(chars, now);
   if (TAB === "mons") return renderMons();

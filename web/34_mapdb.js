@@ -2,7 +2,7 @@
 // ===== 階の表(試験): MD の中で歩いた記録から作った「部屋・階」の表と、階ごとに受けたダメージ =====
 // 33_livepos.js(現在位置(試験))の画面の下に出す。中身はこの PC の「MDマップ.db」(SQLite)。外には何も送らない。
 // 1回目に通しで歩くと表ができ、2回目からは「いま○階」が出る。「座標だけ」の数は、公開版(通信なし・画面の座標だけ)で当てたらどうだったかの試験。
-// 装備の目安は、登録した装備セット・シャドウセットの属性耐性だけで出す(鎧の属性の相性・DEF・MDEF は入れていない)。
+// 装備の目安は「対策」タブと同じ考え方(guard_core.py): 受けたダメージを当たったときの装備の軽減で割り戻し、登録した装備セット×シャドウセットの軽減(鎧の属性の相性・属性耐性・種族・ボス/一般・サイズ・遠距離・魔法)をかけ直して比べる。DEF・MDEF は入れていない。
 const MDB = { t: 0, busy: false, sig: "", md: "", d: null, kill: "" };
 
 function mdbBox() { return `<div id="mdb" class="panel" style="padding:10px;margin-top:10px"><div class="muted">階の表を読んでいます…</div></div>`; }
@@ -34,10 +34,10 @@ function mdbFloorRow(f, unit) {
   const share = (f.share || []).slice(0, 4).map(([e, p]) => `${eleTag(e)}${p}%`).join(" ");
   const top = (f.src || []).slice(0, 2).map((s) => `${esc(s.src)}${s.skill ? "・" + esc(s.skill) : ""} <span class="muted">最大 ${fmtN(s.max)}</span>`).join("<br>");
   const H = f.hint || {};
-  const hint = ["main", "shadow"].map((k) => (H[k] || []).slice(0, 2).map((h) => `<span title="${esc(Object.entries(h.res).map(([e, v]) => e + v + "%").join(" "))}"><b>${esc(h.tag)}</b> ${esc(h.name)} <span class="muted">−${h.cut}%</span></span>`).join(" / ")).filter(Boolean).join("<br>");
+  const hint = ["main", "shadow"].map((k) => (H[k] || []).slice(0, 2).map((h) => `<span><b>${esc(h.tag)}</b>${h.name ? " " + esc(h.name) : ""} <span class="muted">−${h.cut}%</span></span>`).join(" / ")).filter(Boolean).join("<br>");
   const ail = (f.ail || []).map((a) => `${esc(a.ail)}×${a.n}`).join(" ");
   const worn = (f.gear || []).sort((a, b) => b.n - a.n).slice(0, 2).map((g) => esc(g.label || "")).filter(Boolean).join("・");
-  return `<tr><td>${mdbF(f.floor, unit)}</td><td class="l"><span class="muted">${esc(f.rid)}</span> ${esc(f.map)}</td><td>${fmtN(f.hits)}</td><td>${fmtN(f.sum)}</td><td class="l">${share || '<span class="muted">-</span>'}</td><td class="l">${top || '<span class="muted">-</span>'}</td><td class="l">${hint || (f.hits ? '<span class="muted">耐性のあるセットなし</span>' : "")}${worn ? `<div class="muted">着ていた: ${worn}</div>` : ""}</td><td class="l">${ail}</td></tr>`;
+  return `<tr><td>${mdbF(f.floor, unit)}</td><td class="l"><span class="muted">${esc(f.rid)}</span> ${esc(f.map)}</td><td>${fmtN(f.hits)}</td><td>${fmtN(f.sum)}</td><td class="l">${share || '<span class="muted">-</span>'}</td><td class="l">${top || '<span class="muted">-</span>'}</td><td class="l">${hint || (f.hits ? '<span class="muted">比べられる装備なし</span>' : "")}${worn ? `<div class="muted">着ていた: ${worn}</div>` : ""}</td><td class="l">${ail}</td></tr>`;
 }
 
 function mdbPaint() {
@@ -56,7 +56,7 @@ function mdbPaint() {
         <button class="ghost" id="mdbexp" title="部屋の表だけ（歩いたマス・出入口・つながり）を JSON で保存。被ダメ・キャラ名は入りません">表を書き出す</button>
         <button class="ghost" id="mdbdel">${MDB.kill === V.md ? "本当に消す（もう一度押す）" : "この表を消す"}</button></div>
       ${R ? `<p class="muted">前の回（${esc(R.char)}）: 通った部屋 ${R.rooms}・新しく覚えた部屋 ${R.new}${R.pts ? `・座標だけの試験 当たり ${mdbPct(R.ok, R.pts)}・外れ ${mdbPct(R.bad, R.pts)}` : ""}</p>` : ""}
-      <table class="dm-t"><thead><tr><th>${V.unit === "階" ? "階" : "区画"}</th><th class="l">部屋</th><th>受けた回数</th><th>合計</th><th class="l">属性の割合</th><th class="l">痛かった相手・技</th><th class="l" title="登録した装備セット(上)・シャドウセット(下)の属性耐性だけで出した、減らせそうな割合の目安。鎧の属性の相性・DEF・MDEF は入っていません">耐性で減らせそうなセット</th><th class="l">状態異常</th></tr></thead>
+      <table class="dm-t"><thead><tr><th>${V.unit === "階" ? "階" : "区画"}</th><th class="l">部屋</th><th>受けた回数</th><th>合計</th><th class="l">属性の割合</th><th class="l">痛かった相手・技</th><th class="l" title="この部屋で受けた攻撃を、登録した装備セット×シャドウセットなら何%カットできるかの目安（鎧の属性の相性・属性耐性・種族・ボス・サイズ・遠距離・魔法。DEF・MDEF は入っていません）。くわしくは「対策」タブ">減らせそうな装備</th><th class="l">状態異常</th></tr></thead>
       <tbody>${V.rooms.map((f) => mdbFloorRow(f, V.unit)).join("")}</tbody></table>
       <p class="hint">階・区画の番号 = 入口（MD に入った部屋）から何回ワープしたか（いちばん少ない回数）。塔ならそのまま何階、1マップをワープで区切る MD や古城なら入口から何番目の区画です。同じマップの中のワープで通信が来なくても、前の歩きの時刻から「いまいるはずの所」を出し、そこから外れていたら（着いたはずなのに行き先と2マス以上違う・歩ける距離より遠い・行き先を通り越した・道から3マスより横）ワープとみなします。壁1枚ごしの近いワープも拾えます。同じ形の部屋が並ぶ所は、1回目に通らなかった部屋は「?」になります。</p>`;
   } else if (sel) body = `<div style="margin:8px 0">${sel}</div>`;
