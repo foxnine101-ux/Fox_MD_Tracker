@@ -10,6 +10,7 @@ ROの通信を「読むだけ」で、キャラごとの MD の再入場でき�
   python md_tracker.py --once     … 今ある記録をウェブに送るだけ
 """
 import argparse
+import atexit
 import collections
 import json
 import os
@@ -45,12 +46,14 @@ import muscle_core         # マッスルマーチ(24th)の20分サイクルと�
 import quest_names
 import server_core          # どのサーバー(ワールド)の通信か。記録しないサーバーを読み飛ばす
 import ratorio_core         # ROラトリオHub(計算機)をフォークから取り込んで配る
+import loc_core             # 道のり記録(試験): MD の中のマップ移動・座標・被ダメを1行ずつ残す(この PC だけ)
+import screen_loc           # 画面の座標の読み取り(試験): ミニマップ下の座標を画面から読んで、通信の座標と比べる
 try:
     import char_core          # キャラのステ・装備を拾う(無くても動く)
 except Exception:
     char_core = None
 
-VERSION = "2.58.111"
+VERSION = "2.58.112"
 try:
     from edition import DEV   # 開発版かどうか(ビルドで書きかわる)
 except Exception:
@@ -64,6 +67,7 @@ MARKET_FILE = os.path.join(DATA_HOME, "相場.json")      # 相場(露店の取�
 LEDGER_FILE = os.path.join(DATA_HOME, "家計簿.json")      # 家計簿(この PC だけ)
 KAIROU_FILE = os.path.join(DATA_HOME, "回廊の連携.json")      # 回廊タブの参加予定: MD予定ボットの住所・合言葉・受け取った分(この PC だけ・同期しない)
 SHARED_FILE = os.path.join(DATA_HOME, "共有相場.json")      # 身内の共有相場(受け取ったもの。この PC だけ)
+LOC_DIR = os.path.join(DATA_HOME, "道のり記録")      # 道のり記録(日ごとの .jsonl と、画面の見本/)。この PC だけ。どこにも送らない
 OFFICIAL_FILE = os.path.join(DATA_HOME, "公式モンスター.json")      # RO公式ツールから集めたモンスター情報(この PC だけ。配らない)
 LANTERN_FILE = os.path.join(DATA_HOME, "ランタンハント.json")      # ランタンの座標の一覧(利用者が貼り付けた・取り込んだもの。同梱しない・配らない)
 SANDBAG_FILE = os.path.join(DATA_HOME, "サンドバックマン記録.json")   # サンドバックマンの計算結果の記録 {records: [{id, key, t, slot, job, model, sb, res, note}]}
@@ -296,6 +300,24 @@ def load_servers():
         pass
 
 
+_VIEW_CACHE = {"t": 0.0, "d": {}}
+
+
+def _view_value(name, default=None):
+    """表示の設定.json の値を1つ読む(通信のたびに呼ばれるので、読み直すのは5秒に1回)。"""
+    now = time.time()
+    if now - _VIEW_CACHE["t"] > 5:
+        _VIEW_CACHE["t"] = now
+        try:
+            with open(VIEW_SETTINGS_FILE, "r", encoding="utf-8") as f:
+                d = json.load(f)
+            _VIEW_CACHE["d"] = d if isinstance(d, dict) else {}
+        except (OSError, ValueError):
+            _VIEW_CACHE["d"] = {}
+    v = _VIEW_CACHE["d"].get(name)
+    return default if v is None else v
+
+
 def _view_flag(name):
     """表示の設定.json の真偽の設定を1つ読む(読めなければ False)。"""
     try:
@@ -511,6 +533,53 @@ def _pos_now(core):
             "live": n in cur, "size": _gat_size(m), "t": int(time.time())}
 
 
+def _set_label(sid):
+    """装備セットID(「装備+シャドウ」も)→ 画面に出す名前(記号・名前・自動の名前)。"""
+    if CHARS is None or not sid:
+        return ""
+    out = []
+    for part, table in zip(str(sid).split("+"), (CHARS.sets, CHARS.shadows)):
+        st = table.get(part) or {}
+        out.append(st.get("tag") or st.get("name") or st.get("auto") or part[:6])
+    return " + ".join(out)
+
+
+def _gear_hint(rooms):
+    """階(部屋)ごとの被ダメの属性の割合から、登録した装備セット・シャドウセットのうち、耐性で多く減らせそうなものを並べる。
+    目安 = Σ(その属性の割合 × 耐性%)。鎧の属性(属性の相性表)・DEF・MDEF・種族やサイズの軽減は入れていない(未対応)。固定ダメージ・属性なしは数えない。"""
+    if CHARS is None:
+        return
+    cand = []
+    for kind, table in (("main", CHARS.sets), ("shadow", CHARS.shadows)):
+        for sid, st in table.items():
+            if not st.get("tag"):
+                continue                               # 手で登録した装備セットだけ(履歴は数が多いので出さない)
+            try:
+                prof = CHARS.items_profile(st.get("items"))
+            except Exception:
+                continue
+            cand.append((kind, sid, st.get("tag") or "", st.get("name") or st.get("auto") or "", prof.get("res") or {}))
+    for f in rooms:
+        tot, by = 0, {}
+        for d in f.get("dmg") or []:
+            if d["kind"] == "固定" or not d["ele"] or d["ele"] == "属性なし":
+                continue
+            by[d["ele"]] = by.get(d["ele"], 0) + d["sum"]
+            tot += d["sum"]
+        if not tot:
+            continue
+        f["share"] = sorted(([e, round(v * 100 / tot)] for e, v in by.items()), key=lambda x: -x[1])
+        rank = {"main": [], "shadow": []}
+        for kind, sid, tag, name, res in cand:
+            cut = sum(v / tot * min(res.get(e, 0), 100) for e, v in by.items())
+            if cut > 0:
+                rank[kind].append({"sid": sid, "tag": tag, "name": name, "cut": round(cut, 1),
+                                   "res": {e: res[e] for e in by if res.get(e)}})
+        f["hint"] = {k: sorted(v, key=lambda x: -x["cut"])[:3] for k, v in rank.items()}
+        for g in f.get("gear") or []:
+            g["label"] = _set_label(g["gear"])
+
+
 VIEW_SETTINGS_FILE = os.path.join(DATA_HOME, "表示の設定.json")   # ローカル表示の設定(MDの分類・キャラの並び など)
 
 
@@ -682,6 +751,9 @@ def start_live_server(core, lock, cfg):
                 with lock:
                     names = dict(CHARS.id2name) if CHARS is not None else {}
                 return self._send(200, json.dumps(names, ensure_ascii=False), "application/json; charset=utf-8")
+            if path == "/api/loc" and self._local_only():          # 道のり記録(試験): 記録の数・いまの位置・いまのマップの被ダメ・画面の座標の読み取りの成績
+                out = LOC.view(SCREEN.status() if SCREEN is not None else None) if LOC is not None else {"mode": "off", "today": {}, "live": [], "err": "使えません"}
+                return self._send(200, json.dumps(out, ensure_ascii=False), "application/json; charset=utf-8")
             if path == "/api/ledger" and self._local_only():       # 家計簿。タブを開いたときだけ読む(days=何日分。無ければ全部)
                 q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
                 try:
@@ -831,6 +903,25 @@ def start_live_server(core, lock, cfg):
             if path == "/api/mapgrid":             # 試験: マップの通れる所の図(この PC の .gat から。配らない)
                 q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
                 return self._send(200, json.dumps(_gat_grid((q.get("map") or [""])[0]) or {}, ensure_ascii=False), "application/json; charset=utf-8")
+            if path == "/api/mapdb":               # 試験: マップの DB(いまの部屋・階、MD ごとの表、階ごとの被ダメと装備の目安)
+                q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+                if MAPDB is None:
+                    return self._send(200, json.dumps({"off": 1}), "application/json; charset=utf-8")
+                md = (q.get("md") or [""])[0]
+                if (q.get("export") or [""])[0] and md:
+                    body = json.dumps(MAPDB.export(md), ensure_ascii=False)
+                    return self._send(200, body, "application/json; charset=utf-8")
+                with lock:
+                    now = MAPDB.now_view()
+                if not md and now:
+                    md = next((n["md"] for n in now if n.get("md")), "")
+                out = {"now": now, "list": MAPDB.md_list(), "md": md}
+                if md:
+                    v = MAPDB.md_view(md)
+                    with lock:
+                        _gear_hint(v["rooms"])
+                    out["view"] = v
+                return self._send(200, json.dumps(out, ensure_ascii=False), "application/json; charset=utf-8")
             if path == "/api/pos":                 # 自分の位置(マップ名と座標)。古城・星座の塔・幻影・ファロスなどの細かいマップの「いま」表示と、座標キャプチャーの試験用
                 with lock:
                     out = _pos_now(core)
@@ -874,6 +965,16 @@ def start_live_server(core, lock, cfg):
                     return self._send(200, json.dumps(KAIROU.view(), ensure_ascii=False), "application/json; charset=utf-8")
                 except (ValueError, TypeError) as e:
                     return self._send(400, json.dumps({"error": str(e)}, ensure_ascii=False), "application/json; charset=utf-8")
+            if self.path.split("?")[0] == "/api/mapdb" and self._local_only():          # マップの DB: 1つの MD の表を消す(作り直したいとき)
+                n = int(self.headers.get("Content-Length") or 0)
+                try:
+                    body = json.loads(self.rfile.read(n).decode("utf-8") or "{}") if n else {}
+                except ValueError:
+                    body = {}
+                if MAPDB is not None and body.get("do") == "forget" and body.get("md"):
+                    MAPDB.forget(str(body["md"]))
+                    print("[マップDB] 「{}」の表を消しました".format(body["md"]))
+                return self._send(200, json.dumps({"ok": MAPDB is not None}), "application/json; charset=utf-8")
             if self.path.split("?")[0] == "/api/muscle-test" and self._local_only():      # マッスルマーチ: 通知の試し打ち(Windows の通知が出るか確かめる)
                 tray_ = globals().get("TRAY")
                 ok = bool(tray_) and tray_.notify("通知のテストです。これが出ていれば、マッスルマーチの通知も出ます", "マッスルマーチ")
@@ -1520,6 +1621,11 @@ class _Scanner(gp.StreamScanner):
                     DMG.feed(self.key, pkt)
                 except Exception:
                     pass
+            if LOC is not None:                       # 道のり記録(MDCore と被ダメのあと: マップ名は MDCore が読んだものを使う)
+                try:
+                    LOC.feed(self.key, pkt)
+                except Exception:
+                    pass
             if LEDGER is not None:                    # 家計簿は char_core より先に(消えた品の番号を、消える前の持ち物から引く)
                 try:
                     LEDGER.feed(self.key, pkt)
@@ -1609,6 +1715,10 @@ def market_brief():
     return out
 SERVERS = server_core.Servers(log=print)   # どのサーバーの通信か(記録しないサーバーを読み飛ばす)
 DMG = None     # dmg_core.DmgCore (被ダメの記録)
+MAPDB = None   # map_db.MapDB (試験: MD の中で歩いた記録から部屋・階の表を作り、階ごとの被ダメを貯める。この PC の「MDマップ.db」)
+MAPDB_FILE = os.path.join(DATA_HOME, "MDマップ.db")
+LOC = None     # loc_core.LocLog (道のり記録・試験)
+SCREEN = None  # screen_loc.ScreenLoc (画面の座標の読み取り・試験)
 OFFICIAL = None  # ro_official.Official (公式サイトから集めたモンスター情報)
 
 
@@ -2211,6 +2321,19 @@ def main():
             print("公式モンスター情報(この PC に集めたもの): {}件".format(len(OFFICIAL.mobs)))
         except Exception as e:
             print("公式モンスター情報が使えません:", e)
+        try:
+            import map_db
+            global MAPDB
+            MAPDB = map_db.MapDB(MAPDB_FILE, log=print)
+            if MAPDB.ok:
+                DMG.on_pos = lambda key, char, m, x, y, warp, **mv: MAPDB.pos(key, char, m, x, y, warp, (core.conn.get(key) or {}).get("md", ""), **mv)
+                DMG.on_hit = MAPDB.hit
+                DMG.on_ail = MAPDB.ail
+                atexit.register(MAPDB.close)
+                print("マップの DB(試験): {} の MD の表".format(len(MAPDB.md_list())))
+        except Exception as e:
+            print("[マップDB] 使えません:", e)
+            MAPDB = None
         if CHARS is not None:
             DMG.gear = CHARS.gear_profile              # 当たったときの装備(鎧の属性・耐性・DEF・MDEF)も覚える
             if CHARS.set_map:                          # 前の版の装備セットIDを、共通の 装備セット+シャドウセット に付けかえ
@@ -2220,6 +2343,23 @@ def main():
     except Exception as e:
         print("[被ダメ] 使えません:", e)
         DMG = None
+
+    global LOC, SCREEN
+    try:
+        LOC = loc_core.LocLog(LOC_DIR, core, mode=lambda: str(_view_value("locRec", "md")), log=print)
+        if DMG is not None:
+            DMG.on_event = LOC.on_dmg                  # 被ダメ・状態異常・見かけたモンスターを、マップと座標つきで道のり記録にも残す
+    except Exception as e:
+        print("[道のり記録] 使えません:", e)
+        LOC = None
+    if LOC is not None and not args.replay:
+        try:
+            SCREEN = screen_loc.ScreenLoc(resource("screen_loc.json") or "", LOC, os.path.join(LOC_DIR, "画面の見本"),
+                                          enabled=lambda: bool(_view_value("locScreen", False)), log=print)
+            SCREEN.start()
+        except Exception as e:
+            print("[画面の座標] 使えません:", e)
+            SCREEN = None
 
     if args.replay:
         run_replay(core, args.replay)
@@ -2395,6 +2535,15 @@ def main():
             except Exception as e:
                 print("[マッスルマーチ通知] 失敗:", e)
     threading.Thread(target=_muscle_loop, daemon=True).start()
+    def _mapdb_loop():
+        """マップの DB に、たまった分を10秒に1回書く(通信を読むスレッドでは書かない)。"""
+        while not stop.wait(5):
+            if MAPDB is not None:
+                try:
+                    MAPDB.flush()
+                except Exception as e:
+                    print("[マップDB] 書けませんでした:", e)
+    threading.Thread(target=_mapdb_loop, daemon=True).start()
     if GUI:
         global TRAY
         import tray

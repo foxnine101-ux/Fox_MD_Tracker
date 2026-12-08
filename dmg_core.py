@@ -39,7 +39,7 @@ OP_NAME = 0x0095
 OP_NAME_ALL = 0x0A30
 OP_NAME_TITLE = 0x0ADF
 OP_POS = {0x0086: "相手が動いた", 0x0087: "自分が動いた", 0x0088: "止まった", 0x01FF: "飛ばされた",
-          0x0091: "マップ移動", 0x0092: "マップ移動(サーバー)", 0x02EB: "ログイン位置", 0x0080: "消えた"}
+          0x0091: "マップ移動", 0x0092: "マップ移動(サーバー)", 0x0AC7: "マップ移動(サーバー2)", 0x02EB: "ログイン位置", 0x0080: "消えた"}
 # 位置の読み方(jRO の実際の通信で確かめたもの)
 #   0087 自分の移動 [時刻 4][移動 6]      0088/01FF [ID 4][x 2][y 2]      0091 [マップ名 16][x 2][y 2]
 #   09FF/09FE 位置は 63 から3バイト   09FD 移動は 66 から6バイト・開始時刻は 37・速さは 13
@@ -290,6 +290,10 @@ class DmgCore(object):
         self.last_act = {}                  # 接続 -> 最後に受けた技 (時刻, 相手, 技)
         self.pos = {}                       # ID -> [x0, y0, x1, y1, 開始時刻, 速さ](いるマップの中だけ)
         self.me = {}                        # 接続 -> 自分の [x0, y0, x1, y1, 開始時刻, 速さ]
+        self.speed = {}                     # 接続 → 自分の歩く速さ(ミリ秒/マス。00B0 変数0 が届いたら)
+        self.on_pos = None                  # 自分の位置が変わったら呼ぶ (接続, キャラ, マップ, x, y, ワープか)。マップの DB(map_db)用
+        self.on_hit = None                  # 被ダメ1件ごとに呼ぶ (接続, recent と同じ形)
+        self.on_ail = None                  # 状態異常にかかったら呼ぶ (接続, キャラ, 状態異常)
         self.log = log or (lambda *a: None)
         self.names = {}                     # 相手のID -> 名前
         self.spawn_kinds = {}                     # (接続, ID) -> 出現の種類(5 = モンスター。0 = プレイヤー など)
@@ -302,6 +306,14 @@ class DmgCore(object):
         self._dth = {}                      # 接続 -> {"seq": 通信の順番, "hp": [(順番, 時刻, HP)], "hits": [(順番, 時刻, 相手, 技, ダメージ, ヒット数)], "maxhp": 最大HP}
         self.samples = {}
         self.changed = False
+        self.on_event = None                # (種類, 接続, 中身) を受け取る関数(loc_core の道のり記録。"hit" / "ail" / "mob")。無ければ何もしない
+
+    def _emit(self, kind, key, d):
+        if self.on_event is not None and key is not None:
+            try:
+                self.on_event(kind, key, d)
+            except Exception:
+                pass
 
     # ---------------- 保存 ----------------
     def snapshot(self):
@@ -862,6 +874,8 @@ class DmgCore(object):
                     d["hp"].pop(0)
             elif vid == 6:
                 self._st(key)["maxhp"] = val
+            elif vid == 0 and 20 <= val <= 1000:
+                self.speed[key] = val                        # 歩く速さ(1マスのミリ秒。00B0 変数0。届いたときだけ)
         elif op == OP_VANISH and len(pkt) >= 7 and aid is not None and pkt[6] == 1 and struct.unpack_from("<I", pkt, 2)[0] == aid:
             self._death(key, now)
         elif op == OP_REVIVE and len(pkt) >= 8 and aid is not None and struct.unpack_from("<I", pkt, 2)[0] == aid:
@@ -916,7 +930,7 @@ class DmgCore(object):
 
     def _pos(self, key, op, pkt):
         """位置の通信を残すだけ(読み方を確かめてから距離に使う)。MD の中のときだけ。"""
-        if op in (0x0091, 0x0092):
+        if op in (0x0091, 0x0092, 0x0AC7):
             self.coat_on.pop(key, None)         # マップ移動のあとは、かかっている効果のアイコンが送り直される
         c = self.md.conn.get(key) or {}
         if "@" not in (c.get("map") or ""):
@@ -1006,11 +1020,17 @@ class DmgCore(object):
             return
         la = self.last_act.get(key)
         who, skill = (la[1], la[2]) if la and now - la[0] <= CAUSE_SEC else ("", "")
+        if self.on_ail is not None:
+            try:
+                self.on_ail(key, name, ail)
+            except Exception as e:
+                self.log("[マップDB] 状態異常を渡せませんでした: {}".format(e))
         k = "{}|{}|{}".format(ail, who, skill)
         st = self.ails.setdefault(name, {}).setdefault(self._where(key), {}).setdefault(k, [0, 0])
         st[0] += 1
         st[1] = int(now)
         self.changed = True
+        self._emit("ail", key, {"ail": ail, "src": who, "skill": skill})
 
     def _rename_who(self, old, new):
         """記録の中の相手の名前 old を new に付けかえる(同じ行があればまとめる)。"""
@@ -1048,12 +1068,31 @@ class DmgCore(object):
                 v["src"] = new
         self.changed = True
 
+    def _tell_pos(self, key, m, x, y, warp, **mv):
+        """mv: src = いま実際にいるマス(歩きはじめの出発点・止まった位置)・tick = 0087 のサーバーの時刻・speed = 1マスのミリ秒・
+        how = walk/stop/slide/login。ワープの通信が来ないときの判定(map_db._warped)に使う。"""
+        if self.on_pos is None:
+            return
+        try:
+            self.on_pos(key, self.md.name_for(key), m, x, y, warp, **mv)
+        except Exception as e:                   # 試験の機能なので、ここで落ちても被ダメの記録は止めない
+            self.log("[マップDB] 位置を渡せませんでした: {}".format(e))
+
     def _move(self, key, op, pkt):
         """位置を覚える(距離で近接/遠距離を決める用)。"""
         c = self.md.conn.get(key) or {}
+        mine0 = self.me.get(key)
+        self._move1(key, op, pkt, c)
+        p = self.me.get(key)
+        if p is not None and p is not mine0 and op in (0x0087, 0x0088, 0x01FF, 0x02EB):
+            how = {0x0087: "walk", 0x0088: "stop", 0x01FF: "slide"}.get(op, "login")
+            self._tell_pos(key, c.get("map") or "", p[2], p[3], False, src=(p[0], p[1]) if how != "login" else None,
+                           tick=p[4] if how == "walk" else None, speed=self.speed.get(key), how=how)
+
+    def _move1(self, key, op, pkt, c):
         if op == 0x0087 and len(pkt) >= 12:              # 自分が歩きはじめた
             x0, y0, x1, y1 = _movedata(pkt[6:12])
-            self.me[key] = [x0, y0, x1, y1, struct.unpack_from("<I", pkt, 2)[0], SELF_SPEED]
+            self.me[key] = [x0, y0, x1, y1, struct.unpack_from("<I", pkt, 2)[0], self.speed.get(key) or SELF_SPEED]
         elif op in (0x0088, 0x01FF) and len(pkt) >= 10:   # 止まった・飛ばされた
             aid, x, y = struct.unpack_from("<IHH", pkt, 2)
             p = [x, y, x, y, 0, 0]
@@ -1061,10 +1100,13 @@ class DmgCore(object):
                 self.me[key] = p
             else:
                 self.pos[aid] = p
-        elif op in (0x0091, 0x0092) and len(pkt) >= 22:   # マップ移動 → 前のマップの位置は捨てる
+        elif op in (0x0091, 0x0092, 0x0AC7) and len(pkt) >= 22:   # マップ移動(同じマップの中のワープも) → 前のマップの位置は捨てる
             x, y = struct.unpack_from("<HH", pkt, 18)
             self.pos.clear()
             self.me[key] = [x, y, x, y, 0, 0]
+            m = pkt[2:18].split(b"\0", 1)[0].decode("ascii", "replace")
+            self._tell_pos(key, m[:-4] if m.endswith(".gat") else m, x, y, True)
+            return
         elif op == 0x02EB and len(pkt) >= 9:              # ログインした位置
             x, y = _posdir(pkt[6:9])
             self.pos.clear()
@@ -1164,6 +1206,10 @@ class DmgCore(object):
                 self.changed = True
             if key is not None:
                 self._seen_mob(key, aid)
+                if self.on_event is not None and len(pkt) >= 25:
+                    p = self.pos.get(aid)
+                    self._emit("mob", key, {"cls": struct.unpack_from("<H", pkt, 23)[0], "name": shown_name(nm or ""),
+                                            "x": p[2] if p else None, "y": p[3] if p else None})
 
     def _gear_set(self, name, now):
         """いまの装備のまとめを、同じものは同じIDにして覚える。わからなければ ""。"""
@@ -1247,6 +1293,12 @@ class DmgCore(object):
                             "kind": kind, "ele": ele, "est": 1 if est else 0, "dist": dist, "gear": gid, "coat": coat})
         del self.recent[:-RECENT_MAX]
         self.changed = True
+        if self.on_hit is not None:
+            try:
+                self.on_hit(key, self.recent[-1])
+            except Exception as e:
+                self.log("[マップDB] 被ダメを渡せませんでした: {}".format(e))
+        self._emit("hit", key, self.recent[-1])
 
     # ---------------- ウェブ用 ----------------
     def for_char_gear(self, name, top=40):

@@ -59,9 +59,13 @@ tools/dp_cache/
 相場_取得回数.json.tmp
 共有相場.json
 共有相場.json.tmp
+道のり記録/
 
 # アップデート署名の秘密の鍵(ふだんはユーザーのフォルダに置く。まちがってここに置いても入れない)
 *署名鍵*
 *.sigkey
 死亡調査.txt
 死亡調査.txt.1
+MDマップ.db
+MDマップ.db-journal
+階の表_*.json
