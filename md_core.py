@@ -200,10 +200,13 @@ class MDCore(object):
         self.gid_name = {}      # キャラ選択画面で見たGID -> 名前
         self.qual = None        # (接続, 名前) -> 記録に使う名前(「名前@サーバー」)。md_tracker が入れる
         self.on_rename = None   # (古い名前, 新しい名前): 古い記録を引き継いだとき(ほかの記録も付けかえる用)
+        self.same_world = None  # (接続, 前の記録の名前「名前@IP」): キャラ選択の一覧に、別の IP で記録した同じキャラ(同じ GID・名前)がいた → 同じワールド
         self._claimed = set()   # 引き継ぎを確かめた名前
         self.selected = None    # 直前にキャラ選択で選んだキャラ名 (時刻, 名前)
         self.aid_name = {}      # AID -> いまそのAIDで遊んでいるキャラ名
-        self.account_aids = set()  # キャラ選択サーバーが最初に送ってくる「自分のアカウントID」
+        self.account_aids = set()  # 自分のアカウントID(確かなものだけ。account() の説明)
+        self.aid_cand = {}         # 確かめ中のアカウントID -> そのIDを見た接続(2つ以上の接続で見たら確か)
+        self.acc_pruned = False    # 読み違いのアカウントID を片づけたことがある(残った ID が1つでも「アカウント不明のキャラもそれ」とはしない)
         self.currents = {}      # 自分側のIP -> いま遊んでいるキャラ名(ROを2つ起動しても混ざりにくく)
         self.last_account = None
         self.char_conns = set()  # キャラ選択サーバーとの接続(ここから来たキャラ選択・一覧だけ信じる)
@@ -266,19 +269,53 @@ class MDCore(object):
     def current(self):   # 互換用(テスト・表示)
         return next(iter(self.currents.values()), None) if len(self.currents) == 1 else None
 
-    def account(self, aid, conn_key=None):
-        """キャラ選択サーバーにつないだ直後の生の4バイト = 自分のアカウントID。"""
-        if conn_key is not None:
-            self.char_conns.add(conn_key)
-            if 100000 <= aid < 0x7FFFFFFF:
-                self.conn_account[conn_key] = aid
-            if isinstance(conn_key, tuple) and len(conn_key) >= 2 and isinstance(conn_key[1], int):
-                self.char_ports.add(conn_key[1])
-        if 100000 <= aid < 0x7FFFFFFF:
-            self.last_account = aid
-            if aid not in self.account_aids:
-                self.account_aids.add(aid)
-                self.log("[MD] アカウントID: {}".format(aid))
+    def account(self, aid, conn_key=None, why=""):
+        """接続の始まりから見ていた接続の、最初の生の4バイト = 自分のアカウントID(キャラ選択サーバー・マップサーバーとも、つないだ直後に送ってくる)。
+        確かなので、すぐ覚える。キャラ選択サーバーの接続(ポート 6121)なら、その接続のアカウントにもする。
+        途中から読み始めた接続の先頭・0187・経験値の通信の ID は読み違いのことがある(2026-10〜11 の実機の記録で 17 個のうち本物は 2 個)ので note_aid へ。"""
+        if not 100000 <= aid < 0x7FFFFFFF:
+            return
+        if conn_key is not None and isinstance(conn_key, tuple) and len(conn_key) >= 2 and conn_key[1] in CHAR_PORTS_DEFAULT:
+            self.char_conns.add(conn_key)        # マップサーバー(5121 など)の接続をキャラ選択サーバーと取り違えない
+            self.conn_account[conn_key] = aid
+        self.last_account = aid
+        self.aid_cand.pop(aid, None)
+        if aid not in self.account_aids:
+            self.account_aids.add(aid)
+            self.log("[MD] アカウントID: {}{}".format(aid, "({})".format(why) if why else ""))
+
+    def note_aid(self, aid, key, why=""):
+        """読み違いかもしれないアカウントID: 2つ以上の接続で同じ ID を見たら確か(読み違いの数字は別の接続でそろわない)。"""
+        if not 100000 <= aid < 0x7FFFFFFF:
+            return False
+        if aid in self.account_aids:
+            return True
+        seen = self.aid_cand.setdefault(aid, set())
+        seen.add(key)
+        if len(seen) >= 2:
+            self.account(aid, why="{}・{}つの接続で同じ ID".format(why, len(seen)) if why else "")
+            return True
+        if len(self.aid_cand) > 50:
+            self.aid_cand.pop(next(iter(self.aid_cand)))
+        return False
+
+    def clean_accounts(self, keep=()):
+        """保存してあるアカウントID から、読み違いの ID を片づける。
+        本物の目印 = キャラについているアカウント(キャラ選択の一覧で分かったもの)と、画面で手で決めた・名前を付けたアカウント(keep)。
+        目印が1つも無いときは、本物か分からないので消さない。消した ID を返す。"""
+        sure = {int(v["account"]) for v in self.char_info.values() if str(v.get("account") or "").isdigit()}
+        sure |= {int(a) for a in keep if str(a).isdigit()}
+        if not sure:
+            return []
+        drop = sorted(a for a in self.account_aids if a not in sure)
+        if drop:
+            self.account_aids -= set(drop)
+            self.acc_pruned = True
+            if self.last_account in drop:
+                self.last_account = None
+            self.changed = True
+            self.log("[MD] 読み違いのアカウントID を {}個 片づけました(残すもの: {}): {}".format(len(drop), ", ".join(map(str, sorted(self.account_aids))), ", ".join(map(str, drop))))
+        return drop
 
     def raw(self, key, data):
         """解読とは別に、届いた生データから「自分のID+キャラID+名前」の並びを探す。
@@ -356,12 +393,32 @@ class MDCore(object):
         return name
 
     def rename_char(self, old, new):
-        """キャラの記録の名前を付けかえる(MDのCT・キャラの情報・入場履歴)。"""
-        if old in self.chars and new not in self.chars:
-            self.chars[new] = self.chars.pop(old)
+        """キャラの記録の名前を付けかえる(MDのCT・キャラの情報・入場履歴)。
+        両方に記録があるとき(同じワールドが別の IP で記録されていた)は、最後に見た方を元にまとめる。"""
+        newer_old = False
+        if old in self.chars:
+            a = self.chars.pop(old)
+            b = self.chars.get(new)
+            if b is None:
+                self.chars[new] = a
+            else:
+                newer_old = (a.get("seen") or 0) > (b.get("seen") or 0)
+                top, low = (a, b) if newer_old else (b, a)
+                qs = dict(low.get("quests") or {})
+                qs.update(top.get("quests") or {})
+                merged = dict(low)
+                merged.update(top)
+                merged["quests"] = qs
+                self.chars[new] = merged
         if old in self.char_info:
-            info = self.char_info.pop(old)
-            info.update(self.char_info.get(new) or {})
+            io_, in_ = self.char_info.pop(old), self.char_info.get(new) or {}
+            low, top = (in_, io_) if newer_old else (io_, in_)
+            info = dict(low)
+            info.update(top)                     # 最後に見た方を上に
+            for k in ("lv", "jobLv"):            # Lv は届いた時刻で新しい方
+                pick = max((d for d in (low, top) if d.get(k) is not None), key=lambda d: d.get(k + "_t") or 0, default=None)
+                if pick is not None and (pick.get(k + "_t") or 0) > (info.get(k + "_t") or 0):
+                    info[k], info[k + "_t"] = pick[k], pick[k + "_t"]
             self.char_info[new] = info
         for h in self.history:
             if h.get("char") == old:
@@ -381,6 +438,7 @@ class MDCore(object):
             "char_ports": sorted(self.char_ports),
             "char_info": self.char_info,
             "account_aids": sorted(self.account_aids),
+            "acc_pruned": self.acc_pruned,
         }
 
     def restore(self, data):
@@ -392,7 +450,8 @@ class MDCore(object):
         self.quest_meta = {int(k): v for k, v in data.get("quest_meta", {}).items()}
         self.history = data.get("history", [])
         self.gid_name = {int(k): v for k, v in data.get("gid_name", {}).items()}
-        self.char_ports |= set(data.get("char_ports", []))
+        self.acc_pruned = bool(data.get("acc_pruned")) or self.acc_pruned
+        self.char_ports |= set(data.get("char_ports", [])) & CHAR_PORTS_DEFAULT     # 前の版が読み違いで覚えたポート(6900・5121 など)は使わない
         self.char_info = data.get("char_info", {})
         self.account_aids |= set(data.get("account_aids", []))   # ゲーム中に起動し直しても自分を見分けられるように
         for c in self.chars.values():
@@ -478,8 +537,7 @@ class MDCore(object):
         if op == OP_PING_AID:
             (aid,) = struct.unpack_from("<I", pkt, 2)
             if len(pkt) == 6 and 100000 <= aid < 0x7FFFFFFF:
-                self.account(aid)
-                if self.is_char_conn(key):
+                if self.note_aid(aid, key, "0187") and self.is_char_conn(key):
                     self.conn_account[key] = aid   # 途中から読み始めても、この接続のアカウントがわかる
                 c = self._c(key)
                 if c["aid"] is None:
@@ -492,7 +550,11 @@ class MDCore(object):
                 (gid,) = struct.unpack_from("<I", e, 0)
                 name = cstr(e[108:132])
                 if 0 < gid < 0x7FFFFFFF and good_name(name):
-                    name = self._q(key, name)
+                    old, qn = self.gid_name.get(gid), self._q(key, name)
+                    if old and old != qn and "@" in old and "@" in qn and old.rsplit("@", 1)[0] == name and self.same_world:
+                        self.same_world(key, old)          # 同じキャラが別の IP で記録されていた → 同じワールドとしてまとめる
+                        qn = self._q(key, name)
+                    name = qn
                     self.gid_name[gid] = name
                     self._claim(name)          # キャラ選択画面に出たキャラは全員このサーバー → 前の記録を引き継ぐ
                     # 1人175byte: 職@84 BaseLv@92 (jROの実データで確認)
@@ -501,11 +563,13 @@ class MDCore(object):
                     info.update({"gid": gid, "job": job})
                     if 1 <= lv <= 300:
                         info["lv"] = lv
+                        info["lv_t"] = int(now)            # いつ届いた Lv か(マップの通信の Lv と、新しい方を出す)
                     (zeny,) = struct.unpack_from("<I", e, 12)       # 所持ゼニー(キャラ選択の一覧に入っている。ログイン時に取れる。jROの実データで確認: 11000972)
                     info["zeny"] = zeny
                     (jlv,) = struct.unpack_from("<I", e, 24)      # JobLv(ふだんの通信では流れてこない。上がったときだけ 00B0 の 55)
                     if 1 <= jlv <= 100:
                         info["jobLv"] = jlv
+                        info["jobLv_t"] = int(now)
                     acc = self.conn_account.get(key)
                     if acc:
                         info["account"] = acc
@@ -531,6 +595,7 @@ class MDCore(object):
             (aid,) = struct.unpack_from("<I", pkt, 2)
             c["aid"] = aid
             c["name"] = None
+            self.note_aid(aid, key, "0283")
             # キャラ選択直後ならそのキャラ。マップ移動(同じキャラのまま)なら前と同じ名前
             if self.selected and now - self.selected[0] < 120:
                 self._set_name(key, c, self.selected[1])
@@ -582,6 +647,7 @@ class MDCore(object):
                 name = self.name_for(key)
                 if name:
                     info = self.char_info.setdefault(name, {})
+                    info["lv_t"] = int(now)
                     if info.get("lv") != val:
                         info["lv"] = val
                         self.changed = True
@@ -595,9 +661,7 @@ class MDCore(object):
             # 経験値の通信は自分あてだけ → ここのIDは自分のアカウントID(途中から起動しても覚えられる)
             if c.get("aid") is None and 100000 <= aid < 0x7FFFFFFF and not self.is_char_conn(key):
                 c["aid"] = aid
-                if aid not in self.account_aids:
-                    self.account(aid)
-                    self.log("[MD] 経験値の通信から自分のアカウントIDを覚えました: {}".format(aid))
+                self.note_aid(aid, key, "経験値の通信")
             st = self.exp_stats.setdefault("{}/{}".format(var, kind), [0, 0])
             st[0] += 1
             st[1] = max(st[1], amount)

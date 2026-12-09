@@ -335,6 +335,116 @@ def on_char_rename(old, new):
         DMG.rename_char(old, new)
 
 
+def merge_server_records(core, old, new):
+    """同じワールドが別の IP で記録されていた: 「名前@古い IP」の記録を「名前@代表の IP」へ付けかえる(MD・キャラ・装備・被ダメ・家計簿・倉庫)。
+    両方に同じキャラの記録があれば、新しい方を元にまとめる。何度呼んでも同じ(付けかえるものが無ければ何もしない)。"""
+    suf_o, suf_n = "@" + old, "@" + new
+    fix = lambda n: n[:-len(suf_o)] + suf_n if isinstance(n, str) and n.endswith(suf_o) else n
+    names = set(k for k in list(core.chars) + list(core.char_info) if fix(k) != k)
+    names |= set(h.get("char") for h in core.history if fix(h.get("char")) != h.get("char"))
+    names |= set(v for d in (core.gid_name, core.aid_name) for v in d.values() if fix(v) != v)
+    if CHARS is not None:
+        names |= set(k for k in CHARS.chars if fix(k) != k)
+    if DMG is not None:
+        names |= set(k for d in (DMG.stats, DMG.gstats, DMG.ails, DMG.acts) for k in d if fix(k) != k)
+    for n in sorted(names):
+        core.rename_char(n, fix(n))
+        if CHARS is not None:
+            CHARS.rename_char(n, fix(n))
+        if DMG is not None:
+            DMG.rename_char(n, fix(n))
+    for side, n in list(core.currents.items()):
+        core.currents[side] = fix(n)
+    for c in core.conn.values():
+        if c.get("name"):
+            c["name"] = fix(c["name"])
+    core._claimed = set(fix(n) for n in core._claimed)
+    nv = migrate_view_settings(fix)
+    ns = (CHARS.rename_srv(old, new) if CHARS is not None else 0)
+    nl = (LEDGER.rename_srv(old, new) if LEDGER is not None else 0)
+    if names or ns or nl:
+        core.changed = True
+        print("[サーバー] {} の記録を {} へ付けかえました: キャラ {}人・倉庫 {}枠・家計簿 {}件".format(old, new, len(names), ns, nl))
+    if nv:
+        print("[サーバー] {} のキャラの画面の設定(アカウント・色・隠す・並び など) {}件を {} へ付けかえました".format(old, nv, new))
+    return len(names) + ns + nl + nv
+
+
+_CHAR_SETTING_MAPS = ("charAcc", "charColor", "hwExp", "carryIgnore")     # 表示の設定.json の {キャラ: 値}
+_CHAR_SETTING_LISTS = ("hiddenChars", "charOrder")                        # 表示の設定.json の [キャラ, ...]
+
+
+def migrate_view_settings(fix):
+    """表示の設定.json のキャラごとの設定を、付けかえた名前(fix(古い名前))へ移す。両方あれば新しい名前の方を残す(持ち物の無視はまとめる)。"""
+    try:
+        with open(VIEW_SETTINGS_FILE, "r", encoding="utf-8") as f:
+            v = json.load(f)
+    except (OSError, ValueError):
+        return 0
+    if not isinstance(v, dict):
+        return 0
+    n = 0
+    for k in _CHAR_SETTING_MAPS:
+        d = v.get(k)
+        if not isinstance(d, dict):
+            continue
+        for c in [c for c in d if fix(c) != c]:
+            val = d.pop(c)
+            if k == "carryIgnore" and isinstance(d.get(fix(c)), list) and isinstance(val, list):
+                d[fix(c)] = sorted(set(d[fix(c)]) | set(val), key=str)
+            else:
+                d.setdefault(fix(c), val)
+            n += 1
+    for k in _CHAR_SETTING_LISTS:
+        L = v.get(k)
+        if not isinstance(L, list) or not any(fix(c) != c for c in L):
+            continue
+        out = []
+        for c in L:
+            c = fix(c)
+            if c not in out:
+                out.append(c)
+        n += sum(1 for c in L if fix(c) != c)
+        v[k] = out
+    if n:
+        try:
+            tmp = VIEW_SETTINGS_FILE + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(v, f, ensure_ascii=False, indent=1)
+            os.replace(tmp, VIEW_SETTINGS_FILE)
+            _VIEW_CACHE["t"] = 0.0
+        except OSError as e:
+            print("[サーバー] 画面の設定を付けかえられませんでした(次の起動でやり直します):", e)
+            return 0
+    return n
+
+
+def clean_accounts(core):
+    """保存してあるアカウントID の読み違いを片づける(画面で手で決めた・名前を付けたアカウントは残す)。"""
+    keep = set()
+    try:
+        with open(VIEW_SETTINGS_FILE, "r", encoding="utf-8") as f:
+            v = json.load(f)
+        keep |= set(str(a) for a in (v.get("charAcc") or {}).values())
+        keep |= set(str(a) for a in (v.get("accNames") or {}))
+    except (OSError, ValueError, AttributeError):
+        pass
+    drop = core.clean_accounts(keep)
+    if drop:
+        save_accounts(core)
+    return drop
+
+
+def apply_server_alias(core):
+    """まとめた IP(SERVERS.alias)の記録が残っていれば付けかえる(起動時・記録の取り込みのあと)。"""
+    n = 0
+    for old in sorted(SERVERS.alias):
+        new = SERVERS.canon(old)
+        if new != old:
+            n += merge_server_records(core, old, new)
+    return n
+
+
 def save_servers():
     try:
         _write_json(SERVERS_FILE, SERVERS.snapshot(), indent=1)
@@ -409,8 +519,8 @@ def build_payload(core, history=100):
         if entered:
             chars[name]["entered"] = entered      # クエストを受けた瞬間を見た時刻(MD なら入場した日時)。回廊タブの「最後に入った日時」に使う
         info = dict(core.char_info.get(name, {}))
-        if info.get("account") is None and len(core.account_aids) == 1:
-            info["account"] = next(iter(core.account_aids))   # アカウントが1つだけならそれ
+        if info.get("account") is None and len(core.account_aids) == 1 and not core.acc_pruned:
+            info["account"] = next(iter(core.account_aids))   # アカウントが1つだけならそれ(読み違いの ID を片づけて1つになったときは、本物の2つめのアカウントを消したかもしれないので、しない)
         for k in ("lv", "jobLv", "job", "account"):
             if info.get(k) is not None:
                 chars[name][k] = info[k]
@@ -1843,6 +1953,8 @@ def records_apply(core, remote, mode, dmg=False):
         if old_dmg is not None:
             DMG.restore(old_dmg)
         raise
+    apply_server_alias(core)          # 預けてあった記録に、まとめる前の「名前@古い IP」があれば付けかえる
+    clean_accounts(core)              # 預けてあった記録の、読み違いのアカウントID も片づける
     print("[同期] 預けてある記録を取り込みました({}): MD {}人・キャラ {}人・装備セット {}個(バックアップ: {})".format(
         "置きかえ" if mode == "replace" else "足す", len(merged["md"]["chars"]), len(merged["cs"]["chars"]), len(merged["cs"]["sets"]), os.path.basename(backup)))
     return {"changed": True}
@@ -2080,6 +2192,7 @@ class Sniffer(object):
     def __init__(self, core, lock, iface=None):
         self.core, self.lock, self.iface = core, lock, iface
         self.scanners = {}
+        self._syn = {}          # 接続 -> サーバーの SYN+ACK の番号(接続の始まりから見ている接続の、最初のデータを見分ける)
         self.sniffer = None
         self.t0 = time.time()
         self.widened = False
@@ -2123,9 +2236,17 @@ class Sniffer(object):
     def _strip_account(self, data, tcp):
         aid, rest = split_account_prefix(data, gp.load_lengths())
         if aid is not None:
+            key = self._cur_key
+            isn = self._syn.pop(key, None)
+            # アカウントID と信じるのは、接続の始まり(SYN+ACK)から見ていて、これがその接続の最初のデータのときだけ。
+            # 途中から読み始めた接続の先頭・ログインサーバー(6900)の先頭は、たまたま同じ形になった別のデータ(前の版で関係ない ID が増えた元)
+            fresh = isn is not None and tcp.seq == (isn + 1) & 0xFFFFFFFF and tcp.sport not in server_core.LOGIN_PORTS
             with self.lock:
-                if not SERVERS.ignored(self._cur_key):
-                    self.core.account(aid, self._cur_key)
+                if not SERVERS.ignored(key):
+                    if fresh:
+                        self.core.account(aid, key, "接続の最初の4バイト {}".format(tcp.sport))
+                    else:
+                        self.core.note_aid(aid, key, "途中から読んだ接続の先頭")
             return rest
         return data
 
@@ -2139,6 +2260,9 @@ class Sniffer(object):
                 return
             key = (ip.src, tcp.sport, ip.dst, tcp.dport)
             if int(tcp.flags) & 0x02:          # SYN(サーバーの SYN+ACK)= 新しい接続。パソコン側のポートは使い回されるので、前の接続の続きと取り違えないよう古い記録を捨てる
+                self._syn[key] = tcp.seq
+                if len(self._syn) > 200:
+                    self._syn.pop(next(iter(self._syn)))
                 with self.lock:
                     old = self.scanners.pop(key, None)
                     if old is not None:
@@ -2432,6 +2556,18 @@ def main():
     except Exception as e:
         print("[家計簿] 使えません:", e)
         LEDGER = None
+    # 同じワールドが別の IP で記録されていたらまとめる(前の版の記録の付けかえ・これからの分)
+    SERVERS.on_merge = lambda old, new: merge_server_records(core, old, new)
+    core.same_world = lambda key, old: SERVERS.link(SERVERS.conn.get(key), old.rsplit("@", 1)[1], "同じキャラ {}".format(old.rsplit("@", 1)[0]))
+    try:
+        if apply_server_alias(core):
+            save_servers()
+    except Exception as e:
+        print("[サーバー] まとめられませんでした:", e)
+    try:
+        clean_accounts(core)
+    except Exception as e:
+        print("[MD] アカウントID を片づけられませんでした:", e)
     global KAIROU
     try:
         KAIROU = kairou_core.Kairou(KAIROU_FILE, log=print)

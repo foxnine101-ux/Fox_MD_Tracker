@@ -10,6 +10,12 @@
     0x0071 / 0x0AC5  キャラ選択 → マップへ   GID(4)@2 マップ名(16)@6 IP(4)@22 ポート(2)@26
     0x0092 / 0x0AC7  マップサーバーの移動     マップ名(16)@2 x(2)@18 y(2)@20 IP(4)@22 ポート(2)@26
   行き先がわからない接続は、最後にキャラ選択をしたサーバーのものとする(同時に2つのサーバーで遊ぶことはほとんど無い前提)。
+
+  同じワールドなのにキャラ選択サーバーの IP が別(複数ある・変わった)のときは、1つのサーバーにまとめる(alias: IP -> 代表の IP)。
+    ① ログインのワールド一覧で、同じワールド名の IP どうし
+    ② ワールド名が分からなくても、キャラ選択の一覧に「同じキャラ(同じ GID・同じ名前)」がいる IP どうし(md_core が link を呼ぶ)
+  代表は先に見た IP(今までの記録の「名前@IP」がそのまま使える)。まとめたら on_merge(古い IP, 代表) で記録を付けかえる。
+  どちらでも決まらない IP は、別のサーバーのまま(画面では「サーバーN」)。
 """
 import struct
 import time
@@ -34,11 +40,13 @@ class Servers(object):
         self.last = None        # 最後にキャラ選択をしたサーバー
         self.names = {}         # IP -> ワールド名(ログインサーバーのワールド一覧から)
         self._tail = {}         # ログインの接続 -> 前のかたまりの末尾(境目をまたぐ並び用)
+        self.alias = {}         # IP -> 同じワールドの代表の IP(同じワールドで IP が別のとき)
+        self.on_merge = None    # (古い IP, 代表の IP): まとめたとき(記録の「名前@古い IP」を付けかえる用)
         self.changed = False
 
     # ---------- 保存 ----------
     def snapshot(self):
-        return {"known": self.known, "addr": self.addr, "last": self.last, "names": self.names}
+        return {"known": self.known, "addr": self.addr, "last": self.last, "names": self.names, "alias": self.alias}
 
     def restore(self, d):
         if d:
@@ -46,12 +54,95 @@ class Servers(object):
             self.addr = d.get("addr") or {}
             self.last = d.get("last")
             self.names = d.get("names") or {}
+            self.alias = d.get("alias") or {}
+        self.merge_by_name()        # 前の版で、同じワールドが IP ごとに分かれて記録されていたらまとめる
+        self.merge_map_servers()    # 前の版で、マップサーバーの IP をワールドとして記録していたらまとめる
+
+    # ---------- 同じワールドをまとめる ----------
+    def canon(self, ip):
+        """同じワールドの代表の IP(まとめていなければ、そのまま)。"""
+        seen = set()
+        while ip in self.alias and ip not in seen:
+            seen.add(ip)
+            ip = self.alias[ip]
+        return ip
+
+    def link(self, a, b, why=""):
+        """IP a と b は同じワールド → 1つにまとめる。まとめたら代表の IP、まとめなかったら None。"""
+        if not a or not b:
+            return None
+        a, b = self.canon(a), self.canon(b)
+        if a == b:
+            return None
+        na, nb = self.names.get(a), self.names.get(b)
+        if na and nb and na != nb:                   # ワールド名が両方分かっていて違う → 別のワールド(まとめない)
+            self.log("[サーバー] {}({}) と {}({}) は別のワールドなのでまとめません{}".format(a, na, b, nb, "({})".format(why) if why else ""))
+            return None
+        ka, kb = self.known.get(a) or {}, self.known.get(b) or {}
+        # 代表は先に見た IP(今までの記録をそのまま使う)。どちらも同じなら IP の小さい方(毎回同じに決まるように)
+        fa, fb = ka.get("first") or float("inf"), kb.get("first") or float("inf")
+        root, old = (a, b) if (fa, a) <= (fb, b) else (b, a)
+        self.alias[old] = root
+        for k, v in list(self.alias.items()):
+            if v == old:
+                self.alias[k] = root
+        ko = self.known.pop(old, None)
+        if ko is not None:
+            kr = self.known.setdefault(root, {"first": ko.get("first"), "chars": []})
+            kr["first"] = min(x for x in (kr.get("first"), ko.get("first")) if x) if (kr.get("first") or ko.get("first")) else None
+            kr["last"] = max(kr.get("last") or 0, ko.get("last") or 0) or None
+            chars = kr.setdefault("chars", [])
+            for n in ko.get("chars") or []:
+                if n not in chars:
+                    chars.append(n)
+            del chars[CHARS_MAX:]
+        for d in (self.addr, self.conn):
+            for k, v in list(d.items()):
+                if v == old:
+                    d[k] = root
+        if self.last == old:
+            self.last = root
+        if old in self.names and root not in self.names:
+            self.names[root] = self.names[old]
+        self.changed = True
+        self.log("[サーバー] {} と {} は同じワールド{}なので、{} にまとめます{}".format(
+            old, root, "「{}」".format(self.names.get(root)) if self.names.get(root) else "", root, "({})".format(why) if why else ""))
+        if self.on_merge:
+            self.on_merge(old, root)
+        return root
+
+    def merge_map_servers(self):
+        """ワールド名の無い IP が、実はマップサーバー(キャラ選択サーバーが教えた行き先 = addr に IP:ポート がある)なら、
+        行き先を教えたワールドへまとめる(前の版は、読み違いのアカウントID でマップサーバーの接続をキャラ選択サーバーとみなすことがあった)。"""
+        for ip in list(self.known):
+            if self.names.get(ip) or ip not in self.known:
+                continue
+            dest = set()
+            for a, v in self.addr.items():
+                h, _, port = a.rpartition(":")
+                if h == ip and port.isdigit() and int(port) != CHAR_PORT and v and self.canon(v) != self.canon(ip):
+                    dest.add(self.canon(v))
+            if len(dest) == 1:
+                self.link(ip, dest.pop(), "マップサーバーの IP だった")
+
+    def merge_by_name(self):
+        """ログインで届いたワールド名が同じ IP どうしをまとめる(記録のある IP だけ)。"""
+        by = {}
+        for ip in sorted(self.known, key=lambda i: (self.known[i].get("first") or 0, i)):
+            nm = self.names.get(ip)
+            if not nm:
+                continue
+            if nm in by:
+                self.link(ip, by[nm], "ワールド名が同じ")
+            else:
+                by[nm] = self.canon(ip)
 
     def qualify(self, key, name):
         """記録に使うキャラ名: 「名前@サーバー」。サーバーがわからなければ名前のまま。"""
         srv = self.conn.get(key)
         if srv is None and key not in self.conn:
             srv = self.new_conn(key)
+        srv = self.canon(srv) if srv else srv
         return "{}@{}".format(name, srv) if srv and name else name
 
     def set_ignore(self, ips):
@@ -66,24 +157,37 @@ class Servers(object):
         if key in self.conn or not isinstance(key, tuple) or len(key) < 2:
             return self.conn.get(key)
         ip, port = key[0], key[1]
+        a = "{}:{}".format(ip, port)
         if port in LOGIN_PORTS:
             srv = None
+        elif port != CHAR_PORT and a in self.addr:
+            srv = self.addr[a]                  # キャラ選択サーバーが教えたマップサーバーの行き先(キャラ選択サーバーとはみなさない)
         elif is_char if is_char is not None else port == CHAR_PORT:
-            srv = ip
-            self.last = srv
+            srv = self.canon(ip)
             now = int(time.time())
             k = self.known.get(srv)
             if k is None:
                 k = self.known[srv] = {"first": now, "chars": []}
-                self.log("[サーバー] 新しいサーバー: {}".format(srv))
+                self.log("[サーバー] 新しいサーバー: {}{}".format(srv, "(ワールド {})".format(self.names[srv]) if self.names.get(srv) else ""))
+                nm = self.names.get(srv)
+                other = next((i for i in self.known if i != srv and nm and self.names.get(i) == nm), None)
+                if other:
+                    srv = self.link(srv, other, "ワールド名が同じ") or self.canon(srv)
+            k = self.known[srv]
+            self.last = srv
             k["last"] = now
             self.changed = True
         else:
-            srv = self.addr.get("{}:{}".format(ip, port), self.last)
+            srv = self.addr.get(a, self.last)
         self.conn[key] = srv
-        if srv in self.ignore:
+        if self._is_ignored(srv):
             self.log("[サーバー] {}:{} は記録しないサーバー({})の接続なので読み飛ばします".format(ip, port, srv))
         return srv
+
+    def _is_ignored(self, srv):
+        """記録しないサーバーか。代表の IP そのものが「記録しない」のときだけ(画面のチェックと同じ)。
+        まとめる前の IP(マップサーバーや同じワールドの2つめの IP を「記録しない」にしていたもの)では、まとめた先のワールドを止めない。"""
+        return srv is not None and self.canon(srv) in self.ignore
 
     def packet(self, key, pkt):
         """マップへの行き先(IP・ポート)を覚える。記録しないサーバーの通信もこれだけは読む。"""
@@ -121,16 +225,17 @@ class Servers(object):
                         self.names[ip] = name
                         self.changed = True
                         self.log("[サーバー] ワールド {} = {}".format(name, ip))
+                        if ip in self.known:
+                            self.merge_by_name()
             i = buf.find(RO_NET, i + 1)
 
     def ignored(self, key):
-        srv = self.conn.get(key)
-        return srv is not None and srv in self.ignore
+        return self._is_ignored(self.conn.get(key))
 
     def note_char(self, key, name):
         """この接続で遊んでいるキャラ名を、そのサーバーの名前一覧に入れる(画面で見分ける用)。"""
         srv = self.conn.get(key)
-        k = self.known.get(srv) if srv else None
+        k = self.known.get(self.canon(srv)) if srv else None
         if not k or not name:
             return
         chars = k.setdefault("chars", [])
@@ -147,5 +252,6 @@ class Servers(object):
         out = []
         for ip, k in sorted(self.known.items(), key=lambda kv: -(kv[1].get("last") or 0)):
             out.append({"ip": ip, "name": self.names.get(ip, ""), "first": k.get("first"), "last": k.get("last"),
-                        "chars": k.get("chars") or [], "ignore": ip in self.ignore})
+                        "chars": k.get("chars") or [], "ignore": self._is_ignored(ip),
+                        "aliases": sorted(a for a in self.alias if self.canon(a) == ip)})
         return out
