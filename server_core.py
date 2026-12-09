@@ -56,6 +56,7 @@ class Servers(object):
             self.names = d.get("names") or {}
             self.alias = d.get("alias") or {}
         self.merge_by_name()        # 前の版で、同じワールドが IP ごとに分かれて記録されていたらまとめる
+        self.merge_map_servers()    # 前の版で、マップサーバーの IP をワールドとして記録していたらまとめる
 
     # ---------- 同じワールドをまとめる ----------
     def canon(self, ip):
@@ -110,6 +111,20 @@ class Servers(object):
             self.on_merge(old, root)
         return root
 
+    def merge_map_servers(self):
+        """ワールド名の無い IP が、実はマップサーバー(キャラ選択サーバーが教えた行き先 = addr に IP:ポート がある)なら、
+        行き先を教えたワールドへまとめる(前の版は、読み違いのアカウントID でマップサーバーの接続をキャラ選択サーバーとみなすことがあった)。"""
+        for ip in list(self.known):
+            if self.names.get(ip) or ip not in self.known:
+                continue
+            dest = set()
+            for a, v in self.addr.items():
+                h, _, port = a.rpartition(":")
+                if h == ip and port.isdigit() and int(port) != CHAR_PORT and v and self.canon(v) != self.canon(ip):
+                    dest.add(self.canon(v))
+            if len(dest) == 1:
+                self.link(ip, dest.pop(), "マップサーバーの IP だった")
+
     def merge_by_name(self):
         """ログインで届いたワールド名が同じ IP どうしをまとめる(記録のある IP だけ)。"""
         by = {}
@@ -142,8 +157,11 @@ class Servers(object):
         if key in self.conn or not isinstance(key, tuple) or len(key) < 2:
             return self.conn.get(key)
         ip, port = key[0], key[1]
+        a = "{}:{}".format(ip, port)
         if port in LOGIN_PORTS:
             srv = None
+        elif port != CHAR_PORT and a in self.addr:
+            srv = self.addr[a]                  # キャラ選択サーバーが教えたマップサーバーの行き先(キャラ選択サーバーとはみなさない)
         elif is_char if is_char is not None else port == CHAR_PORT:
             srv = self.canon(ip)
             now = int(time.time())
@@ -160,7 +178,7 @@ class Servers(object):
             k["last"] = now
             self.changed = True
         else:
-            srv = self.addr.get("{}:{}".format(ip, port), self.last)
+            srv = self.addr.get(a, self.last)
         self.conn[key] = srv
         if self._is_ignored(srv):
             self.log("[サーバー] {}:{} は記録しないサーバー({})の接続なので読み飛ばします".format(ip, port, srv))

@@ -367,6 +367,22 @@ def merge_server_records(core, old, new):
     return len(names) + ns + nl
 
 
+def clean_accounts(core):
+    """保存してあるアカウントID の読み違いを片づける(画面で手で決めた・名前を付けたアカウントは残す)。"""
+    keep = set()
+    try:
+        with open(VIEW_SETTINGS_FILE, "r", encoding="utf-8") as f:
+            v = json.load(f)
+        keep |= set(str(a) for a in (v.get("charAcc") or {}).values())
+        keep |= set(str(a) for a in (v.get("accNames") or {}))
+    except (OSError, ValueError, AttributeError):
+        pass
+    drop = core.clean_accounts(keep)
+    if drop:
+        save_accounts(core)
+    return drop
+
+
 def apply_server_alias(core):
     """まとめた IP(SERVERS.alias)の記録が残っていれば付けかえる(起動時・記録の取り込みのあと)。"""
     n = 0
@@ -1886,6 +1902,7 @@ def records_apply(core, remote, mode, dmg=False):
             DMG.restore(old_dmg)
         raise
     apply_server_alias(core)          # 預けてあった記録に、まとめる前の「名前@古い IP」があれば付けかえる
+    clean_accounts(core)              # 預けてあった記録の、読み違いのアカウントID も片づける
     print("[同期] 預けてある記録を取り込みました({}): MD {}人・キャラ {}人・装備セット {}個(バックアップ: {})".format(
         "置きかえ" if mode == "replace" else "足す", len(merged["md"]["chars"]), len(merged["cs"]["chars"]), len(merged["cs"]["sets"]), os.path.basename(backup)))
     return {"changed": True}
@@ -2123,6 +2140,7 @@ class Sniffer(object):
     def __init__(self, core, lock, iface=None):
         self.core, self.lock, self.iface = core, lock, iface
         self.scanners = {}
+        self._syn = {}          # 接続 -> サーバーの SYN+ACK の番号(接続の始まりから見ている接続の、最初のデータを見分ける)
         self.sniffer = None
         self.t0 = time.time()
         self.widened = False
@@ -2166,9 +2184,17 @@ class Sniffer(object):
     def _strip_account(self, data, tcp):
         aid, rest = split_account_prefix(data, gp.load_lengths())
         if aid is not None:
+            key = self._cur_key
+            isn = self._syn.pop(key, None)
+            # アカウントID と信じるのは、接続の始まり(SYN+ACK)から見ていて、これがその接続の最初のデータのときだけ。
+            # 途中から読み始めた接続の先頭・ログインサーバー(6900)の先頭は、たまたま同じ形になった別のデータ(前の版で関係ない ID が増えた元)
+            fresh = isn is not None and tcp.seq == (isn + 1) & 0xFFFFFFFF and tcp.sport not in server_core.LOGIN_PORTS
             with self.lock:
-                if not SERVERS.ignored(self._cur_key):
-                    self.core.account(aid, self._cur_key)
+                if not SERVERS.ignored(key):
+                    if fresh:
+                        self.core.account(aid, key, "接続の最初の4バイト {}".format(tcp.sport))
+                    else:
+                        self.core.note_aid(aid, key, "途中から読んだ接続の先頭")
             return rest
         return data
 
@@ -2182,6 +2208,9 @@ class Sniffer(object):
                 return
             key = (ip.src, tcp.sport, ip.dst, tcp.dport)
             if int(tcp.flags) & 0x02:          # SYN(サーバーの SYN+ACK)= 新しい接続。パソコン側のポートは使い回されるので、前の接続の続きと取り違えないよう古い記録を捨てる
+                self._syn[key] = tcp.seq
+                if len(self._syn) > 200:
+                    self._syn.pop(next(iter(self._syn)))
                 with self.lock:
                     old = self.scanners.pop(key, None)
                     if old is not None:
@@ -2483,6 +2512,10 @@ def main():
             save_servers()
     except Exception as e:
         print("[サーバー] まとめられませんでした:", e)
+    try:
+        clean_accounts(core)
+    except Exception as e:
+        print("[MD] アカウントID を片づけられませんでした:", e)
     global KAIROU
     try:
         KAIROU = kairou_core.Kairou(KAIROU_FILE, log=print)
