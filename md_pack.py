@@ -17,6 +17,7 @@ WALK = 10        # 1秒に歩けるマスの目安(これを超えて飛んだ�
 SLACK = 3        # 読み取りのずれ・斜め歩きのゆとり
 NEAR = 1         # 歩いたマスを太らせる幅(通った所の脇も同じ部屋とみなす。隣の階と壁1枚でくっつかないよう小さめ)
 MIN_PTS = 3      # これより少ない点のかたまりは、通りすがり(読み込み中の残り)として部屋にしない
+LOBBY_CELLS = 12  # 塔の入口(待合所)とみなす小ささ(歩いたマスの数)。ネバーエンドタワーの待合所は 3 マス(2026-12-08 の実機の表)
 
 
 def _key(m, x, y):
@@ -64,6 +65,7 @@ class Pack(object):
 
     def __init__(self, min_pts=MIN_PTS):
         self.min_pts = min_pts    # 部屋にする最低の点の数(通信の正確な記録なら 1 でよい。画面読みは読み込み中の残りを捨てるため 3)
+        self.tower = False        # 塔(区切りが「階」)なら True: 入口が待合所なら 0 階(=入口)にして、最初の本当の階を 1 階にする
         self.rooms = {}
         self.warps = {}
         self.entry = None
@@ -85,10 +87,13 @@ class Pack(object):
         for c in _grow({(r["map"], x, y) for x, y in r["cells"]}):
             self._index.setdefault(c, set()).add(rid)
 
-    def seg_begin(self, m, x, y, prev=None, first=False):
+    def seg_begin(self, m, x, y, prev=None, first=False, visited=None):
         """ワープで着いた(または記録の始まりの)1点目。部屋はまだ決めない(短い通りすがりを部屋にしないため)。
-        返す: 区切りの状態 {map, ax, ay, prev(直前の部屋), first(入口から入ったか), pts, rid}。"""
-        return {"map": m or "?", "ax": int(x), "ay": int(y), "prev": prev, "first": first, "pts": [], "rid": None}
+        visited = この回ですでにいた部屋(塔だけ渡す)。そこへ戻るワープ(塔を出るときに下の階へ戻される など)はつながりにしない。
+        返す: 区切りの状態 {map, ax, ay, prev(直前の部屋), first(入口から入ったか), pts, rid}。
+        部屋が決まると edge(足したつながり)・door(足した出入口)が入る(MD を出るワープだったと分かったら drop_arrival で取り消す)。"""
+        return {"map": m or "?", "ax": int(x), "ay": int(y), "prev": prev, "first": first, "pts": [], "rid": None,
+                "visited": visited, "edge": None, "door": None}
 
     def seg_add(self, st, x, y):
         """区切りに1点足す。MIN_PTS 点たまったところで部屋を決め(同じ出入口 > 歩いたマスの重なり > 新しい部屋)、
@@ -107,15 +112,18 @@ class Pack(object):
                               if (m, ax + dx, ay + dy) in self._arrive), None)
             rid = same_door or (max(hit, key=hit.get) if hit else self._new_room(m))
             st["rid"] = rid
-            if st["prev"] is not None:
-                self._arrive.setdefault((m, ax, ay), rid)
+            back = rid in (st.get("visited") or ())          # 塔: この回ですでにいた部屋へ戻った(出口のワープ) → 出入口・つながりにしない
+            if st["prev"] is not None and not back and (m, ax, ay) not in self._arrive:
+                self._arrive[(m, ax, ay)] = rid
+                st["door"] = (m, ax, ay)
             self._add_cells(rid, [(0, m, px, py) for px, py in st["pts"]])
             self.rooms[rid]["n"] += 1
             if st["prev"] is None:
                 if st["first"]:
                     self.entry = self.entry or rid
-            elif st["prev"] != rid:
+            elif st["prev"] != rid and not back:
                 self.warps[(st["prev"], rid)] = self.warps.get((st["prev"], rid), 0) + 1
+                st["edge"] = (st["prev"], rid)
             st["pts"] = []
             self._floors()
             self._xy_dirty()
@@ -127,6 +135,24 @@ class Pack(object):
                 self._index.setdefault(c, set()).add(st["rid"])
             self._xy_dirty()
         return st["rid"]
+
+    def drop_arrival(self, st):
+        """区切り st のワープを「MD を出るときのワープ」として取り消す(足したつながりと出入口を外す)。取り消したら True。"""
+        done = False
+        e = st.get("edge")
+        if e and e in self.warps:
+            self.warps[e] -= 1
+            if self.warps[e] <= 0:
+                del self.warps[e]
+            done = True
+        d = st.get("door")
+        if d and self._arrive.get(d) == st.get("rid"):
+            del self._arrive[d]
+            done = True
+        st["edge"] = st["door"] = None
+        if done:
+            self._floors()
+        return done
 
     def _xy_dirty(self):
         if hasattr(self, "_xy"):
@@ -148,16 +174,27 @@ class Pack(object):
             out += [prev] * len(seg)
         return out
 
+    def lobby(self):
+        """塔の入口が待合所か: 塔で、入口の部屋が小さい(LOBBY_CELLS マス以下)か、入口から行く部屋がどれも別のマップ。
+        ネバーエンドタワーは待合所(○○○8@never)から 1 階(○○○1@never)へワープする(2026-11-29 の動作ログ・6回とも同じ)。"""
+        if not self.tower or not self.entry or self.entry not in self.rooms:
+            return False
+        e = self.rooms[self.entry]
+        nxt = [self.rooms[b]["map"] for a, b in self.warps if a == self.entry and b in self.rooms]
+        return len(e["cells"]) <= LOBBY_CELLS or bool(nxt and all(m != e["map"] for m in nxt))
+
     def _floors(self):
-        """入口から何回ワープしたか(いちばん少ない回数)= 階。塔なら「何階」、古城なら「入口から何部屋目」。"""
+        """入口から何回ワープしたか(いちばん少ない回数)= 階。塔なら「何階」、古城なら「入口から何部屋目」。
+        塔の入口が待合所(lobby)なら入口は 0(画面では「入口」)にして、最初の本当の階を 1 階にする。
+        区画(古城・ghc4th など)は入口の部屋も 1 つ目の区画なので 1 のまま。"""
         for r in self.rooms.values():
             r["floor"] = None
-        if not self.entry:
+        if not self.entry or self.entry not in self.rooms:
             return
         nxt = {}
         for a, b in self.warps:
             nxt.setdefault(a, []).append(b)
-        self.rooms[self.entry]["floor"] = 1
+        self.rooms[self.entry]["floor"] = 0 if self.lobby() else 1
         q = [self.entry]
         while q:
             a = q.pop(0)
@@ -278,7 +315,7 @@ class Pack(object):
                 bits[i >> 3] |= 1 << (i & 7)
             rooms.append({"id": rid, "map": r["map"], "floor": r["floor"], "n": r["n"], "box": [x0, y0, w, h],
                           "mask": base64.b64encode(bytes(bits)).decode()})
-        return {"v": 1, "md": md, "entry": self.entry, "rooms": rooms,
+        return {"v": 1, "md": md, "entry": self.entry, "tower": self.tower, "rooms": rooms,
                 "warps": [[a, b, n] for (a, b), n in sorted(self.warps.items())]}
 
     @classmethod
@@ -293,6 +330,7 @@ class Pack(object):
             p._seq = max(p._seq, int(r["id"][1:]))
         p.warps = {(a, b): n for a, b, n in d.get("warps") or []}
         p.entry = d.get("entry")
+        p.tower = bool(d.get("tower"))
         return p
 
 
