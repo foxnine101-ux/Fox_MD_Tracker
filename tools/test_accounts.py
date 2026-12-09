@@ -102,6 +102,17 @@ def test_clean():
         core2 = md_core.MDCore({}, log=quiet)
         core2.restore({"account_aids": [REAL, 721408], "char_info": {"A@x": {}}})
         check("本物の目印が1つも無いときは消さない", md_tracker.clean_accounts(core2) == [] and core2.account_aids == {REAL, 721408})
+        # 片づけて ID が1つだけ残っても、アカウント不明のキャラをそのアカウントにしない(本物の2つめのアカウントを消したかもしれない)
+        core3 = md_core.MDCore({}, log=quiet)
+        core3.restore({"account_aids": [REAL, 267514], "chars": {"A@x": {"quests": {}, "seen": 1}, "U@x": {"quests": {}, "seen": 1}},
+                       "char_info": {"A@x": {"account": REAL}, "U@x": {}}})
+        md_tracker.clean_accounts(core3)
+        p = md_tracker.build_payload(core3)["chars"]
+        check("片づけて1つになっても、アカウント不明のキャラは不明のまま", core3.account_aids == {REAL} and p["A@x"].get("account") == REAL and "account" not in p["U@x"])
+        check("片づけたことは保存される", md_core.MDCore({}, log=quiet).restore(core3.snapshot()) is None and core3.snapshot()["acc_pruned"] is True)
+        core4 = md_core.MDCore({}, log=quiet)
+        core4.restore({"account_aids": [REAL], "chars": {"U@x": {"quests": {}, "seen": 1}}, "char_info": {"U@x": {}}})
+        check("初めから1つだけの人は今までどおり(不明のキャラもそのアカウント)", md_tracker.build_payload(core4)["chars"]["U@x"].get("account") == REAL)
 
 
 def test_map_server():

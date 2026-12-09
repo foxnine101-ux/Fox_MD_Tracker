@@ -185,10 +185,9 @@ class Servers(object):
         return srv
 
     def _is_ignored(self, srv):
-        if srv is None:
-            return False
-        c = self.canon(srv)
-        return srv in self.ignore or c in self.ignore or any(self.canon(x) == c for x in self.ignore)
+        """記録しないサーバーか。代表の IP そのものが「記録しない」のときだけ(画面のチェックと同じ)。
+        まとめる前の IP(マップサーバーや同じワールドの2つめの IP を「記録しない」にしていたもの)では、まとめた先のワールドを止めない。"""
+        return srv is not None and self.canon(srv) in self.ignore
 
     def packet(self, key, pkt):
         """マップへの行き先(IP・ポート)を覚える。記録しないサーバーの通信もこれだけは読む。"""

@@ -359,12 +359,64 @@ def merge_server_records(core, old, new):
         if c.get("name"):
             c["name"] = fix(c["name"])
     core._claimed = set(fix(n) for n in core._claimed)
+    nv = migrate_view_settings(fix)
     ns = (CHARS.rename_srv(old, new) if CHARS is not None else 0)
     nl = (LEDGER.rename_srv(old, new) if LEDGER is not None else 0)
     if names or ns or nl:
         core.changed = True
         print("[サーバー] {} の記録を {} へ付けかえました: キャラ {}人・倉庫 {}枠・家計簿 {}件".format(old, new, len(names), ns, nl))
-    return len(names) + ns + nl
+    if nv:
+        print("[サーバー] {} のキャラの画面の設定(アカウント・色・隠す・並び など) {}件を {} へ付けかえました".format(old, nv, new))
+    return len(names) + ns + nl + nv
+
+
+_CHAR_SETTING_MAPS = ("charAcc", "charColor", "hwExp", "carryIgnore")     # 表示の設定.json の {キャラ: 値}
+_CHAR_SETTING_LISTS = ("hiddenChars", "charOrder")                        # 表示の設定.json の [キャラ, ...]
+
+
+def migrate_view_settings(fix):
+    """表示の設定.json のキャラごとの設定を、付けかえた名前(fix(古い名前))へ移す。両方あれば新しい名前の方を残す(持ち物の無視はまとめる)。"""
+    try:
+        with open(VIEW_SETTINGS_FILE, "r", encoding="utf-8") as f:
+            v = json.load(f)
+    except (OSError, ValueError):
+        return 0
+    if not isinstance(v, dict):
+        return 0
+    n = 0
+    for k in _CHAR_SETTING_MAPS:
+        d = v.get(k)
+        if not isinstance(d, dict):
+            continue
+        for c in [c for c in d if fix(c) != c]:
+            val = d.pop(c)
+            if k == "carryIgnore" and isinstance(d.get(fix(c)), list) and isinstance(val, list):
+                d[fix(c)] = sorted(set(d[fix(c)]) | set(val), key=str)
+            else:
+                d.setdefault(fix(c), val)
+            n += 1
+    for k in _CHAR_SETTING_LISTS:
+        L = v.get(k)
+        if not isinstance(L, list) or not any(fix(c) != c for c in L):
+            continue
+        out = []
+        for c in L:
+            c = fix(c)
+            if c not in out:
+                out.append(c)
+        n += sum(1 for c in L if fix(c) != c)
+        v[k] = out
+    if n:
+        try:
+            tmp = VIEW_SETTINGS_FILE + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(v, f, ensure_ascii=False, indent=1)
+            os.replace(tmp, VIEW_SETTINGS_FILE)
+            _VIEW_CACHE["t"] = 0.0
+        except OSError as e:
+            print("[サーバー] 画面の設定を付けかえられませんでした(次の起動でやり直します):", e)
+            return 0
+    return n
 
 
 def clean_accounts(core):
@@ -467,8 +519,8 @@ def build_payload(core, history=100):
         if entered:
             chars[name]["entered"] = entered      # クエストを受けた瞬間を見た時刻(MD なら入場した日時)。回廊タブの「最後に入った日時」に使う
         info = dict(core.char_info.get(name, {}))
-        if info.get("account") is None and len(core.account_aids) == 1:
-            info["account"] = next(iter(core.account_aids))   # アカウントが1つだけならそれ
+        if info.get("account") is None and len(core.account_aids) == 1 and not core.acc_pruned:
+            info["account"] = next(iter(core.account_aids))   # アカウントが1つだけならそれ(読み違いの ID を片づけて1つになったときは、本物の2つめのアカウントを消したかもしれないので、しない)
         for k in ("lv", "jobLv", "job", "account"):
             if info.get(k) is not None:
                 chars[name][k] = info[k]

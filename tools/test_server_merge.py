@@ -8,7 +8,7 @@ python tools/test_server_merge.py (何も書き出さない。家計簿は一時
 ② マップの通信の BaseLv(00B0)が、キャラ選択の一覧の Lv より常に優先されていた(取りこぼした Lv 上がりが直らない)。
    → 届いた時刻の新しい方を出す。
 """
-import os, struct, sys, tempfile, time
+import json, os, struct, sys, tempfile, time
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import char_core  # noqa: E402
 import dmg_core  # noqa: E402
@@ -79,6 +79,11 @@ def status(chars, core, name):
 
 def test_old_records(tmp):
     print("--- 前の版の記録: 同じワールド(Breidablik)が 2 つの IP に分かれていた ---")
+    md_tracker.VIEW_SETTINGS_FILE = os.path.join(tmp, "表示の設定.json")
+    with open(md_tracker.VIEW_SETTINGS_FILE, "w", encoding="utf-8") as f:
+        json.dump({"charAcc": {"Bar@" + B2: "1838748"}, "charColor": {"Fox@" + B1: "#111", "Fox@" + B2: "#222"},
+                   "hiddenChars": ["Bar@" + B2, "Vend@" + NOA], "charOrder": ["Fox@" + B2, "Vend@" + NOA, "Fox@" + B1, "Bar@" + B2],
+                   "carryIgnore": {"Fox@" + B1: [1], "Fox@" + B2: [2]}, "hwExp": {"Bar@" + B2: {"d": 1}}, "other": 5}, f)
     clock = Clock()
     srv, core, chars, dmg, led = setup(tmp, clock)
     core.restore({"chars": {"Fox@" + B1: {"quests": {"1": {"end": 10}}, "seen": 100},
@@ -112,6 +117,11 @@ def test_old_records(tmp):
     v = srv.view()
     check("画面のサーバーは 2 つ(Breidablik に {} を含む)".format(B2), [x["ip"] for x in v] == [B1, NOA] and v[0]["aliases"] == [B2])
     check("マップの行き先も代表へ", srv.addr["1.2.3.4:5121"] == B1 and srv.last == B1)
+    v = json.load(open(md_tracker.VIEW_SETTINGS_FILE, encoding="utf-8"))
+    check("画面の設定(アカウント・色・隠す・並び・持ち物の無視・経験値)も付けかえる",
+          v["charAcc"] == {"Bar@" + B1: "1838748"} and v["charColor"] == {"Fox@" + B1: "#111"}
+          and v["hiddenChars"] == ["Bar@" + B1, "Vend@" + NOA] and v["charOrder"] == ["Fox@" + B1, "Vend@" + NOA, "Bar@" + B1]
+          and v["carryIgnore"] == {"Fox@" + B1: [1, 2]} and v["hwExp"] == {"Bar@" + B1: {"d": 1}} and v["other"] == 5)
     check("2回目は何もしない", md_tracker.apply_server_alias(core) == 0)
 
 
@@ -150,8 +160,10 @@ def test_live(tmp):
     srv.new_conn(k7)
     core.feed(k7, charlist([(11, "Fox", 10, 1)]))
     check("ワールド名が違えば、同じキャラがいてもまとめない", srv.canon("18.182.57.129") == "18.182.57.129" and "Fox@18.182.57.129" in core.char_info)
-    srv.set_ignore([B3])                          # 前の版で、まとめる前の IP を「記録しない」にしていた
-    check("記録しない設定は、まとめたワールド全体に効く", srv.ignored(k1) and srv.ignored(k4) and not srv.ignored(k6))
+    srv.set_ignore([B3])                          # 前の版で、まとめる前の IP(余分に出ていた方)を「記録しない」にしていた
+    check("まとめる前の IP の「記録しない」で、まとめた先のワールドを止めない", not srv.ignored(k1) and not srv.ignored(k3) and not srv.ignored(k4))
+    srv.set_ignore([B1])
+    check("代表の IP の「記録しない」は、まとめた IP の接続にも効く(画面のチェックと同じ)", srv.ignored(k1) and srv.ignored(k3) and srv.ignored(k4) and not srv.ignored(k6))
 
 
 def test_lv(tmp):

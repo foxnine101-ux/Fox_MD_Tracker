@@ -206,6 +206,7 @@ class MDCore(object):
         self.aid_name = {}      # AID -> いまそのAIDで遊んでいるキャラ名
         self.account_aids = set()  # 自分のアカウントID(確かなものだけ。account() の説明)
         self.aid_cand = {}         # 確かめ中のアカウントID -> そのIDを見た接続(2つ以上の接続で見たら確か)
+        self.acc_pruned = False    # 読み違いのアカウントID を片づけたことがある(残った ID が1つでも「アカウント不明のキャラもそれ」とはしない)
         self.currents = {}      # 自分側のIP -> いま遊んでいるキャラ名(ROを2つ起動しても混ざりにくく)
         self.last_account = None
         self.char_conns = set()  # キャラ選択サーバーとの接続(ここから来たキャラ選択・一覧だけ信じる)
@@ -309,6 +310,7 @@ class MDCore(object):
         drop = sorted(a for a in self.account_aids if a not in sure)
         if drop:
             self.account_aids -= set(drop)
+            self.acc_pruned = True
             if self.last_account in drop:
                 self.last_account = None
             self.changed = True
@@ -436,6 +438,7 @@ class MDCore(object):
             "char_ports": sorted(self.char_ports),
             "char_info": self.char_info,
             "account_aids": sorted(self.account_aids),
+            "acc_pruned": self.acc_pruned,
         }
 
     def restore(self, data):
@@ -447,6 +450,7 @@ class MDCore(object):
         self.quest_meta = {int(k): v for k, v in data.get("quest_meta", {}).items()}
         self.history = data.get("history", [])
         self.gid_name = {int(k): v for k, v in data.get("gid_name", {}).items()}
+        self.acc_pruned = bool(data.get("acc_pruned")) or self.acc_pruned
         self.char_ports |= set(data.get("char_ports", [])) & CHAR_PORTS_DEFAULT     # 前の版が読み違いで覚えたポート(6900・5121 など)は使わない
         self.char_info = data.get("char_info", {})
         self.account_aids |= set(data.get("account_aids", []))   # ゲーム中に起動し直しても自分を見分けられるように
