@@ -476,10 +476,20 @@ class CharCore(object):
     def rename_char(self, old, new):
         """キャラの名前を付けかえる(サーバーを分ける前の記録を「名前@サーバー」へ引き継ぐ用)。"""
         if old in self.chars:
-            if new not in self.chars:
-                self.chars[new] = self.chars.pop(old)
+            if new not in self.chars or (self.chars[old].get("updated") or 0) > (self.chars[new].get("updated") or 0):
+                self.chars[new] = self.chars.pop(old)        # 両方あれば、最後に更新した方を残す(同じワールドが別の IP で記録されていたとき)
             else:
                 self.chars.pop(old)
+        for slots in self.stores.values():                    # 倉庫を開いたキャラ(by)
+            for v in slots.values():
+                if v.get("by") == old:
+                    v["by"] = new
+        if old in self.stores:                                # 持ち主がキャラ名の倉庫(アカウント不明)
+            st = self.stores.pop(old)
+            dst = self.stores.setdefault(new, {})
+            for k, v in st.items():
+                if k not in dst or (v.get("t") or 0) > (dst[k].get("t") or 0):
+                    dst[k] = v
         for table in (self.sets, self.shadows):
             for s in table.values():
                 cs = s.get("chars") or {}
@@ -488,6 +498,23 @@ class CharCore(object):
                     if (v.get("last") or 0) >= ((cs.get(new) or {}).get("last") or 0):
                         cs[new] = v
         self.changed = True
+
+    def rename_srv(self, old, new):
+        """倉庫のワールドを付けかえる(同じワールドが別の IP で記録されていたとき)。枠が重なれば新しい方を残す。"""
+        pre_o, pre_n = old + "#", new + "#"
+        n = 0
+        for owner, slots in self.stores.items():
+            for k in [k for k in slots if k.startswith(pre_o) or slots[k].get("srv") == old]:
+                v = slots.pop(k)
+                if v.get("srv") == old:
+                    v["srv"] = new
+                nk = pre_n + k[len(pre_o):] if k.startswith(pre_o) else k
+                if nk not in slots or (v.get("t") or 0) > (slots[nk].get("t") or 0):
+                    slots[nk] = v
+                n += 1
+        if n:
+            self.changed = True
+        return n
 
     def gear_profile(self, name):
         """被ダメ用: いまの装備のまとめ。{"armor": 鎧の属性, "res": {属性: %}, "def": [..], "mdef": [..]}"""
@@ -533,8 +560,17 @@ class CharCore(object):
             info = self.md.char_info.get(name) or {}
         d = dict(ch.get("derived") or {})
         job = info.get("job")
-        return {"zeny": info.get("zeny", ch.get("zeny")), "lv": d.get("BaseLv") or info.get("lv"), "jobLv": d.get("JobLv") or info.get("jobLv"), "job": job, "jobName": job_name(job),
+        return {"zeny": info.get("zeny", ch.get("zeny")), "lv": self._newest_lv(ch, info, "BaseLv", "lv"), "jobLv": self._newest_lv(ch, info, "JobLv", "jobLv"), "job": job, "jobName": job_name(job),
                 "stats": {k: dict(v) for k, v in (ch.get("stats") or {}).items()}, "derived": d}
+
+    @staticmethod
+    def _newest_lv(ch, info, dkey, ikey):
+        """Lv はいちばん新しく届いた値: マップの通信(00B0。上がったときに届く)とキャラ選択の一覧(md_core の char_info)の、届いた時刻の新しい方。
+        時刻の無い前の版の記録どうしは、キャラ選択の一覧を優先(ログインのたびに届くので、上がったのを取りこぼしても直る)。"""
+        dv, iv = (ch.get("derived") or {}).get(dkey), info.get(ikey)
+        if dv is None or iv is None:
+            return iv if dv is None else dv
+        return dv if ((ch.get("lv_t") or {}).get(dkey) or 0) > (info.get(ikey + "_t") or 0) else iv
 
     def _update_set(self, name, ch):
         """メイン10か所が全部うまったら装備セット、シャドウ6か所が全部うまったらシャドウセットとして覚える。
@@ -932,6 +968,8 @@ class CharCore(object):
         else:
             ch.setdefault("stats", {}).update(rec.get("stats") or {})
             ch.setdefault("derived", {}).update(rec.get("derived") or {})
+            if rec.get("lv_t"):
+                ch.setdefault("lv_t", {}).update(rec["lv_t"])
             if rec.get("statusPoint") is not None:
                 ch["statusPoint"] = rec["statusPoint"]
             if rec.get("skills"):
@@ -1025,6 +1063,8 @@ class CharCore(object):
             key = DERIVED_NAMES.get(vid)
             if key:
                 ch = self._ch()
+                if key in ("BaseLv", "JobLv"):
+                    ch.setdefault("lv_t", {})[key] = int(time.time())     # いつ届いた Lv か(キャラ選択の一覧の Lv と、新しい方を出す)
                 if ch["derived"].get(key) != val:
                     ch["derived"][key] = val
                     if key not in VOLATILE_DERIVED:        # いまの HP/SP/AP は回復剤・スキルのたびに変わる → これだけでは保存しない(次のほかの変化と一緒に保存)

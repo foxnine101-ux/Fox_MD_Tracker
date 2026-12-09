@@ -79,7 +79,9 @@ function buildGroups() {
 // @ の無いキャラは、サーバーを分ける前の記録(キャラ選択画面まで進むと、そのサーバーに振り分けられる)
 const SRV_RE = /@(\d+\.\d+\.\d+\.\d+)$/;
 const cn = (k) => String(k ?? "").replace(SRV_RE, "");
-const srvOf = (k) => (String(k ?? "").match(SRV_RE) || [])[1] || "";
+// 同じワールドで IP が別だったもの(server_core の alias)は代表の IP に読みかえる(付けかえ前の記録・設定もそのワールドに入る)
+const srvCanon = (ip) => { if (!ip) return ip; for (const v of (typeof DATA !== "undefined" && DATA && DATA.servers) || []) if ((v.aliases || []).includes(ip)) return v.ip; return ip; };
+const srvOf = (k) => srvCanon((String(k ?? "").match(SRV_RE) || [])[1] || "");
 // 別のワールドに同じ名前のキャラがいるときだけ、ワールド名を添える(ワールドを絞らずに並べる画面で、どちらか分からなくなるため)
 const cnU = (k) => { const n = cn(k); return Object.keys((DATA && DATA.chars) || {}).some((o) => o !== k && cn(o) === n) && srvOf(k) ? `${n}（${serverLabel(srvOf(k))}）` : n; };
 let SERVER = "";            // プルダウンで選んだワールド(""= いちばん最近ログインしたワールド)。開き直すと最新に戻る
@@ -101,7 +103,7 @@ function curServer() {
 // タブの名前: 自分で付けた名前 → ログインのときに届いたワールド名(この PC で見ているとき) → サーバー1, 2…
 const worldName = (ip) => ((DATA.servers || []).find((v) => v.ip === ip) || {}).name || "";
 const KNOWN_WORLD = { "18.182.57.231": "Noatun" };      // ログインで名前が届かなくても分かるワールド(露店専用。利用者が確認)
-const serverLabel = (ip) => ip ? ((SETTINGS.serverNames || {})[ip] || worldName(ip) || KNOWN_WORLD[ip] || `サーバー${serverList().filter(Boolean).indexOf(ip) + 1}`) : "未確認";
+const serverLabel = (ip) => ip ? ((SETTINGS.serverNames || {})[ip] || ((DATA.servers || []).find((v) => v.ip === ip) || { aliases: [] }).aliases.map((a) => (SETTINGS.serverNames || {})[a]).find(Boolean) || worldName(ip) || KNOWN_WORLD[ip] || `サーバー${serverList().filter(Boolean).indexOf(ip) + 1}`) : "未確認";
 const inServer = (k) => serverList().length <= 1 || srvOf(k) === curServer();
 // 見出しのアカウントのプルダウン(ワールドの横)。"" = すべて、"?" = アカウント不明、そのほかはアカウントID
 let ACC_SET = store.get("md_acc");          // null = 自分で選んでいない → いまログインしているキャラのアカウント(分からなければ すべて)。"" = すべて、"?" = アカウント不明

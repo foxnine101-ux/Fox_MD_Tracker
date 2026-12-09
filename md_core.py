@@ -200,6 +200,7 @@ class MDCore(object):
         self.gid_name = {}      # キャラ選択画面で見たGID -> 名前
         self.qual = None        # (接続, 名前) -> 記録に使う名前(「名前@サーバー」)。md_tracker が入れる
         self.on_rename = None   # (古い名前, 新しい名前): 古い記録を引き継いだとき(ほかの記録も付けかえる用)
+        self.same_world = None  # (接続, 前の記録の名前「名前@IP」): キャラ選択の一覧に、別の IP で記録した同じキャラ(同じ GID・名前)がいた → 同じワールド
         self._claimed = set()   # 引き継ぎを確かめた名前
         self.selected = None    # 直前にキャラ選択で選んだキャラ名 (時刻, 名前)
         self.aid_name = {}      # AID -> いまそのAIDで遊んでいるキャラ名
@@ -356,12 +357,32 @@ class MDCore(object):
         return name
 
     def rename_char(self, old, new):
-        """キャラの記録の名前を付けかえる(MDのCT・キャラの情報・入場履歴)。"""
-        if old in self.chars and new not in self.chars:
-            self.chars[new] = self.chars.pop(old)
+        """キャラの記録の名前を付けかえる(MDのCT・キャラの情報・入場履歴)。
+        両方に記録があるとき(同じワールドが別の IP で記録されていた)は、最後に見た方を元にまとめる。"""
+        newer_old = False
+        if old in self.chars:
+            a = self.chars.pop(old)
+            b = self.chars.get(new)
+            if b is None:
+                self.chars[new] = a
+            else:
+                newer_old = (a.get("seen") or 0) > (b.get("seen") or 0)
+                top, low = (a, b) if newer_old else (b, a)
+                qs = dict(low.get("quests") or {})
+                qs.update(top.get("quests") or {})
+                merged = dict(low)
+                merged.update(top)
+                merged["quests"] = qs
+                self.chars[new] = merged
         if old in self.char_info:
-            info = self.char_info.pop(old)
-            info.update(self.char_info.get(new) or {})
+            io_, in_ = self.char_info.pop(old), self.char_info.get(new) or {}
+            low, top = (in_, io_) if newer_old else (io_, in_)
+            info = dict(low)
+            info.update(top)                     # 最後に見た方を上に
+            for k in ("lv", "jobLv"):            # Lv は届いた時刻で新しい方
+                pick = max((d for d in (low, top) if d.get(k) is not None), key=lambda d: d.get(k + "_t") or 0, default=None)
+                if pick is not None and (pick.get(k + "_t") or 0) > (info.get(k + "_t") or 0):
+                    info[k], info[k + "_t"] = pick[k], pick[k + "_t"]
             self.char_info[new] = info
         for h in self.history:
             if h.get("char") == old:
@@ -492,7 +513,11 @@ class MDCore(object):
                 (gid,) = struct.unpack_from("<I", e, 0)
                 name = cstr(e[108:132])
                 if 0 < gid < 0x7FFFFFFF and good_name(name):
-                    name = self._q(key, name)
+                    old, qn = self.gid_name.get(gid), self._q(key, name)
+                    if old and old != qn and "@" in old and "@" in qn and old.rsplit("@", 1)[0] == name and self.same_world:
+                        self.same_world(key, old)          # 同じキャラが別の IP で記録されていた → 同じワールドとしてまとめる
+                        qn = self._q(key, name)
+                    name = qn
                     self.gid_name[gid] = name
                     self._claim(name)          # キャラ選択画面に出たキャラは全員このサーバー → 前の記録を引き継ぐ
                     # 1人175byte: 職@84 BaseLv@92 (jROの実データで確認)
@@ -501,11 +526,13 @@ class MDCore(object):
                     info.update({"gid": gid, "job": job})
                     if 1 <= lv <= 300:
                         info["lv"] = lv
+                        info["lv_t"] = int(now)            # いつ届いた Lv か(マップの通信の Lv と、新しい方を出す)
                     (zeny,) = struct.unpack_from("<I", e, 12)       # 所持ゼニー(キャラ選択の一覧に入っている。ログイン時に取れる。jROの実データで確認: 11000972)
                     info["zeny"] = zeny
                     (jlv,) = struct.unpack_from("<I", e, 24)      # JobLv(ふだんの通信では流れてこない。上がったときだけ 00B0 の 55)
                     if 1 <= jlv <= 100:
                         info["jobLv"] = jlv
+                        info["jobLv_t"] = int(now)
                     acc = self.conn_account.get(key)
                     if acc:
                         info["account"] = acc

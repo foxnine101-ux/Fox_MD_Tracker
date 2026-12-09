@@ -632,6 +632,30 @@ class Ledger(object):
                 self._dirty = True
                 self.log("[家計簿] あとから品が分かりました: {} {} {:+,}z → {}×{}".format(time.strftime("%m/%d %H:%M", time.localtime(r["t"])), r["c"], r["d"], self._iname(unk[0][0]), abs(unk[0][1])))
 
+    def rename_srv(self, old, new):
+        """「名前@古い IP」の明細を「名前@代表の IP」へ(同じワールドが別の IP で記録されていたとき)。"""
+        suf_o, suf_n = "@" + old, "@" + new
+        fix = lambda c: c[:-len(suf_o)] + suf_n if isinstance(c, str) and c.endswith(suf_o) else c
+        with self.lock:
+            n = 0
+            for r in self.rows:
+                c = fix(r.get("c"))
+                if c != r.get("c"):
+                    r["c"] = c
+                    n += 1
+            for d in (self.last, self.tpend, self._zt, self._wsto):
+                for k in [k for k in d if fix(k) != k]:
+                    v = d.pop(k)
+                    d.setdefault(fix(k), v)
+            for x in self.bsl:
+                if len(x) > 1 and x[1] == old:
+                    x[1] = new
+                    n += 1
+            if n:
+                self.t = int(time.time())
+                self._dirty = True
+        return n
+
     def forget(self, key):
         """同じポートで接続し直された: 前の接続の、まとめ待ちの取引を書き出してから状態を捨てる(持ち物の番号は接続ごと)。"""
         with self.lock:

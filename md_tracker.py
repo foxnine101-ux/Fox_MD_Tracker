@@ -335,6 +335,48 @@ def on_char_rename(old, new):
         DMG.rename_char(old, new)
 
 
+def merge_server_records(core, old, new):
+    """同じワールドが別の IP で記録されていた: 「名前@古い IP」の記録を「名前@代表の IP」へ付けかえる(MD・キャラ・装備・被ダメ・家計簿・倉庫)。
+    両方に同じキャラの記録があれば、新しい方を元にまとめる。何度呼んでも同じ(付けかえるものが無ければ何もしない)。"""
+    suf_o, suf_n = "@" + old, "@" + new
+    fix = lambda n: n[:-len(suf_o)] + suf_n if isinstance(n, str) and n.endswith(suf_o) else n
+    names = set(k for k in list(core.chars) + list(core.char_info) if fix(k) != k)
+    names |= set(h.get("char") for h in core.history if fix(h.get("char")) != h.get("char"))
+    names |= set(v for d in (core.gid_name, core.aid_name) for v in d.values() if fix(v) != v)
+    if CHARS is not None:
+        names |= set(k for k in CHARS.chars if fix(k) != k)
+    if DMG is not None:
+        names |= set(k for d in (DMG.stats, DMG.gstats, DMG.ails, DMG.acts) for k in d if fix(k) != k)
+    for n in sorted(names):
+        core.rename_char(n, fix(n))
+        if CHARS is not None:
+            CHARS.rename_char(n, fix(n))
+        if DMG is not None:
+            DMG.rename_char(n, fix(n))
+    for side, n in list(core.currents.items()):
+        core.currents[side] = fix(n)
+    for c in core.conn.values():
+        if c.get("name"):
+            c["name"] = fix(c["name"])
+    core._claimed = set(fix(n) for n in core._claimed)
+    ns = (CHARS.rename_srv(old, new) if CHARS is not None else 0)
+    nl = (LEDGER.rename_srv(old, new) if LEDGER is not None else 0)
+    if names or ns or nl:
+        core.changed = True
+        print("[サーバー] {} の記録を {} へ付けかえました: キャラ {}人・倉庫 {}枠・家計簿 {}件".format(old, new, len(names), ns, nl))
+    return len(names) + ns + nl
+
+
+def apply_server_alias(core):
+    """まとめた IP(SERVERS.alias)の記録が残っていれば付けかえる(起動時・記録の取り込みのあと)。"""
+    n = 0
+    for old in sorted(SERVERS.alias):
+        new = SERVERS.canon(old)
+        if new != old:
+            n += merge_server_records(core, old, new)
+    return n
+
+
 def save_servers():
     try:
         _write_json(SERVERS_FILE, SERVERS.snapshot(), indent=1)
@@ -1843,6 +1885,7 @@ def records_apply(core, remote, mode, dmg=False):
         if old_dmg is not None:
             DMG.restore(old_dmg)
         raise
+    apply_server_alias(core)          # 預けてあった記録に、まとめる前の「名前@古い IP」があれば付けかえる
     print("[同期] 預けてある記録を取り込みました({}): MD {}人・キャラ {}人・装備セット {}個(バックアップ: {})".format(
         "置きかえ" if mode == "replace" else "足す", len(merged["md"]["chars"]), len(merged["cs"]["chars"]), len(merged["cs"]["sets"]), os.path.basename(backup)))
     return {"changed": True}
@@ -2432,6 +2475,14 @@ def main():
     except Exception as e:
         print("[家計簿] 使えません:", e)
         LEDGER = None
+    # 同じワールドが別の IP で記録されていたらまとめる(前の版の記録の付けかえ・これからの分)
+    SERVERS.on_merge = lambda old, new: merge_server_records(core, old, new)
+    core.same_world = lambda key, old: SERVERS.link(SERVERS.conn.get(key), old.rsplit("@", 1)[1], "同じキャラ {}".format(old.rsplit("@", 1)[0]))
+    try:
+        if apply_server_alias(core):
+            save_servers()
+    except Exception as e:
+        print("[サーバー] まとめられませんでした:", e)
     global KAIROU
     try:
         KAIROU = kairou_core.Kairou(KAIROU_FILE, log=print)
