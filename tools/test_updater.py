@@ -19,6 +19,7 @@ import urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import updater  # noqa: E402
+import update_sign  # noqa: E402
 
 FAIL = []
 
@@ -63,7 +64,9 @@ class Fake(object):
                     return self.send(200, json.dumps({
                         "version": "2.60.0", "notes": "w", "asset": "Fox_MD_Tracker.exe",
                         "url": "/w/dl/2.60.0/Fox_MD_Tracker.exe", "size": len(EXE), "sha256": fake.sha or SHA,
-                        "sig_url": None}).encode())
+                        "sig_url": "/w/dl/2.60.0/Fox_MD_Tracker.exe.sig" if fake.sig else None}).encode())
+                if u.path in ("/w/dl/2.60.0/Fox_MD_Tracker.exe.sig", "/gh/dl/Fox_MD_Tracker.exe.sig") and fake.sig:
+                    return self.send(200, fake.sig.encode(), "application/json")
                 if u.path == "/w/dl/2.60.0/Fox_MD_Tracker.exe":
                     if fake.worker == "nodl":
                         return self.send(404, b"not found", "text/plain")
@@ -75,15 +78,19 @@ class Fake(object):
                     if fake.github == "500":
                         return self.send(500, b"{}")
                     base = "http://127.0.0.1:%d" % fake.port
+                    assets = [{"name": "Fox_MD_Tracker.exe", "size": len(EXE),
+                               "browser_download_url": base + "/gh/dl/Fox_MD_Tracker.exe"}]
+                    if fake.sig:
+                        assets.append({"name": "Fox_MD_Tracker.exe.sig", "size": len(fake.sig),
+                                       "browser_download_url": base + "/gh/dl/Fox_MD_Tracker.exe.sig"})
                     return self.send(200, json.dumps({
-                        "tag_name": "v2.60.0", "body": "g", "html_url": base + "/page",
-                        "assets": [{"name": "Fox_MD_Tracker.exe", "size": len(EXE),
-                                    "browser_download_url": base + "/gh/dl/Fox_MD_Tracker.exe"}]}).encode())
+                        "tag_name": "v2.60.0", "body": "g", "html_url": base + "/page", "assets": assets}).encode())
                 if u.path == "/gh/dl/Fox_MD_Tracker.exe":
                     return self.send(200, EXE, "application/octet-stream")
                 self.send(404, b"nf", "text/plain")
 
         self.sha = None
+        self.sig = None          # 置く .sig の中身(None なら置かない)
         self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
         self.port = self.srv.server_address[1]
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()
@@ -116,6 +123,8 @@ def U(source=None, version="2.58.114", count=True):
     return u
 
 
+KEYS0 = list(update_sign.PUBLIC_KEYS)
+update_sign.PUBLIC_KEYS[:] = []          # 1)〜7) は署名を使わないときの動き
 try:
     # 既定の設定
     d = updater.Updater("2.58.114", None, tmp, log=logs.append)
@@ -211,7 +220,44 @@ try:
     # 7) 同じ版なら知らせない
     st = U(version="2.60.0").check()
     ok(st["state"] == "none", "同じ版なら知らせない")
+
+    # 8) 署名を使うとき(PUBLIC_KEYS あり)
+    sk = bytes(range(32))
+    update_sign.PUBLIC_KEYS[:] = [update_sign.public_key(sk).hex()]
+    st = U().check()
+    ok(st["state"] == "none", "署名を使うとき、.sig の無い版は知らせない")
+    F.sig = update_sign.make_sig(sk, "Fox_MD_Tracker.exe", "2.60.0", SHA)
+    u = U()
+    st = u.check()
+    ok(st["state"] == "available" and st["latest"]["sig_url"] == BASE + "/w/dl/2.60.0/Fox_MD_Tracker.exe.sig",
+       "署名を使うとき、Worker の .sig を見つける")
+    u.fetch_exe_any(new)
+    try:
+        u._check_signature(new)
+        ok(True, "Worker の .sig で本物と確かめられる")
+    except ValueError as e:
+        ok(False, "Worker の .sig で本物と確かめられる(%s)" % e)
+    u = U()
+    u.base = DEAD
+    st = u.check()
+    u.fetch_exe_any(new)
+    try:
+        u._check_signature(new)
+        ok(st["source"] == "github", "Worker がつながらなくても GitHub の .sig で確かめられる")
+    except ValueError as e:
+        ok(False, "Worker がつながらなくても GitHub の .sig で確かめられる(%s)" % e)
+    F.sig = update_sign.make_sig(bytes(32), "Fox_MD_Tracker.exe", "2.60.0", SHA)   # 別の鍵
+    u = U()
+    u.check()
+    u.fetch_exe_any(new)
+    try:
+        u._check_signature(new)
+        ok(False, "別の鍵の署名なら入れ替えない")
+    except ValueError:
+        ok(True, "別の鍵の署名なら入れ替えない")
+    F.sig = None
 finally:
+    update_sign.PUBLIC_KEYS[:] = KEYS0
     F.srv.shutdown()
     shutil.rmtree(tmp, ignore_errors=True)
 
