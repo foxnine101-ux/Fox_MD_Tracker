@@ -19,7 +19,9 @@ import hashlib
 import json
 
 # アプリが信じる「ハンコの形」(公開の鍵・16進64文字)。鍵を作り直すときは、新しい鍵を足して1回出してから古い鍵を外す
-PUBLIC_KEYS = []
+PUBLIC_KEYS = [
+    "5c7cbdbccfe8a9087b13c7af45e0859cdee1d84ba3012875140281d36c1be4b8",
+]
 
 FORMAT = 1
 _LABEL = "Fox_MD_Tracker update signature v1"

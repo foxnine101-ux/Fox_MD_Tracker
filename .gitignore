@@ -25,6 +25,7 @@ GitHubトークン.txt
 スキル名の手直し.json
 被ダメ_確認用データ.json
 アップデートログ.txt
+アップデート確認の番号.txt
 ラトリオ/
 アイテム名の手直し.json
 サーバー.json
@@ -69,3 +70,6 @@ tools/dp_cache/
 MDマップ.db
 MDマップ.db-journal
 階の表_*.json
+
+# wrangler の作業用(Cloudflare のアカウント情報のキャッシュ)
+.wrangler/
