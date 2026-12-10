@@ -210,9 +210,87 @@ def test_lv(tmp):
         char_core.time.time = real_time
 
 
+def test_map_server_ring(tmp):
+    """2026-12-10 の利用者のログ: Breidablik のマップサーバー 18.182.57.201〜.205 のうち .202〜.205 が前の版で
+    1つずつ「ワールド」として記録され、行き先を教え合っていた(.203 の接続が .205 を、.205 の接続が .202 を …)。
+    v2.58.115 の起動時のまとめ(1つの IP ごとに「教えたワールドが1つだけ」)ではまとまらず、
+    同じキャラ(なりえーる・AID 1946509)が name@.203/.204/.205 に分かれて残っていた。"""
+    print("--- マップサーバーがいくつもあるワールド(Breidablik .201〜.205)が分かれていた ---")
+    W = ["18.182.57.20%d" % i for i in range(1, 6)]          # W[0] = キャラ選択サーバー(.201)
+    md_tracker.VIEW_SETTINGS_FILE = os.path.join(tmp, "表示の設定_ring.json")
+    with open(md_tracker.VIEW_SETTINGS_FILE, "w", encoding="utf-8") as f:
+        json.dump({"charColor": {"なりえーる@" + W[2]: "#123"}}, f)
+
+    def records(core):
+        ch = {"なりえーる@" + ip: {"quests": {str(i): {"end": 10 + i}}, "seen": 100 + i} for i, ip in enumerate(W)}
+        ch["Vend@" + NOA] = {"quests": {}, "seen": 50}
+        core.restore({"chars": ch, "char_info": {"なりえーる@" + W[3]: {"lv": 260, "lv_t": 500}},
+                      "gid_name": {"1946509": "なりえーる@" + W[1]}})
+
+    # ① 行き先のつながりの中にキャラ選択サーバー(.201・ワールド名あり)がいる → 起動時に全部 .201 へ
+    clock = Clock()
+    srv, core, chars, dmg, led = setup(tmp, clock)
+    records(core)
+    ring = {W[2] + ":5126": W[1], W[4] + ":5122": W[2], W[1] + ":5121": W[4], W[3] + ":5142": W[2],
+            W[2] + ":5121": W[3], W[4] + ":5136": W[0]}
+    addr = dict(ring)
+    addr["18.182.57.232:5121"] = NOA
+    srv.restore({"known": {W[1]: {"first": 10}, W[2]: {"first": 20}, W[3]: {"first": 30}, W[4]: {"first": 40},
+                           W[0]: {"first": 900}, NOA: {"first": 5}},
+                 "names": {W[0]: "Breidablik", NOA: "Noatun"}, "addr": addr, "last": W[1]})
+    check("起動時に .202〜.205 が全部 .201(Breidablik)へ: {}".format(sorted(srv.alias.items())),
+          all(srv.canon(ip) == W[0] for ip in W) and srv.canon(NOA) == NOA)
+    check("代表はワールド名のあるキャラ選択サーバー(先に見たマップサーバーではない)", sorted(x["ip"] for x in srv.view()) == sorted([W[0], NOA]))
+    md_tracker.apply_server_alias(core)
+    check("同じキャラは1人にまとまる: {}".format(sorted(core.chars)), sorted(core.chars) == sorted(["なりえーる@" + W[0], "Vend@" + NOA]))
+    n = core.chars["なりえーる@" + W[0]]
+    check("CT は全部の IP の分が残る", set(map(str, n["quests"])) == {"0", "1", "2", "3", "4"})
+    check("キャラの情報も付けかえ", core.char_info["なりえーる@" + W[0]].get("lv") == 260)
+    v = json.load(open(md_tracker.VIEW_SETTINGS_FILE, encoding="utf-8"))
+    check("画面の設定も付けかえ", v["charColor"] == {"なりえーる@" + W[0]: "#123"})
+    check("マップの行き先も代表へ", all(srv.canon(x) == W[0] for k, x in srv.addr.items() if k.startswith("18.182.57.20")))
+
+    # ② つながりにキャラ選択サーバーがいない(.202〜.205 だけで教え合う)→ 起動時はかたまりを1つに、
+    #    遊んでいる最中に .202 が .201 と同じワールドと分かった(同じキャラ)ら、かたまりごと .201 へ
+    with open(md_tracker.VIEW_SETTINGS_FILE, "w", encoding="utf-8") as f:
+        json.dump({}, f)
+    clock = Clock()
+    srv, core, chars, dmg, led = setup(tmp, clock)
+    records(core)
+    ring2 = {k: x for k, x in ring.items() if x != W[0]}
+    srv.restore({"known": {W[1]: {"first": 10}, W[2]: {"first": 20}, W[3]: {"first": 30}, W[4]: {"first": 40}},
+                 "names": {W[0]: "Breidablik"}, "addr": ring2, "last": W[1]})
+    check("起動時: ワールドが分からないマップサーバーどうしは1つに(先に見た .202)",
+          all(srv.canon(ip) == W[1] for ip in W[1:]))
+    md_tracker.apply_server_alias(core)
+    check("このときの記録: {}".format(sorted(core.chars)), sorted(core.chars) == sorted(["なりえーる@" + W[0], "なりえーる@" + W[1], "Vend@" + NOA]))
+    k = (W[0], 6121, ME, 50100)
+    srv.new_conn(k)
+    core.feed(k, charlist([(1946509, "なりえーる", 260, 50)]))
+    check("同じキャラで .202 が .201 と同じと分かると、かたまりごと .201 へ: {}".format(sorted(srv.alias.items())),
+          all(srv.canon(ip) == W[0] for ip in W))
+    check("記録も1人に: {}".format(sorted(core.chars)), sorted(core.chars) == sorted(["なりえーる@" + W[0], "Vend@" + NOA]))
+    km = (W[4], 5122, ME, 50101)
+    srv.new_conn(km)
+    check("そのあと .205 のマップサーバーにつないでも .201 の記録", srv.qualify(km, "なりえーる") == "なりえーる@" + W[0])
+
+    # ③ 行き先のつながりが別のワールドにまたがる(2つのワールドを同時に遊んで取り違えた)→ まとめない
+    srv = server_core.Servers(log=quiet)
+    srv.restore({"known": {W[0]: {"first": 1}, NOA: {"first": 2}, W[2]: {"first": 3}},
+                 "names": {W[0]: "Breidablik", NOA: "Noatun"},
+                 "addr": {W[2] + ":5121": W[0], W[2] + ":5122": NOA}})
+    check("別のワールドにまたがるかたまりはまとめない", srv.canon(W[2]) == W[2] and srv.canon(NOA) == NOA and srv.canon(W[0]) == W[0])
+    # ④ 前の版の1つずつのまとめ(行き先のワールドが1つだけ)も今までどおり
+    srv = server_core.Servers(log=quiet)
+    srv.restore({"known": {NOA: {"first": 1}, "18.182.57.232": {"first": 2}}, "names": {NOA: "Noatun"},
+                 "addr": {"18.182.57.232:5121": NOA}})
+    check("Noatun .232 → .231 は今までどおり", srv.canon("18.182.57.232") == NOA)
+
+
 with tempfile.TemporaryDirectory() as tmp:
     test_old_records(tmp)
     test_live(tmp)
     test_lv(tmp)
+    test_map_server_ring(tmp)
 print("失敗 {} 件".format(len(fails)) if fails else "すべて OK")
 sys.exit(1 if fails else 0)

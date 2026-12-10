@@ -224,6 +224,7 @@ class MDCore(object):
         self.exp_stats = {}     # 確認用: 経験値通信 "種類/区分" -> [回数, 最大量]
         self.raw_tail = {}      # 接続 -> 前のかたまりの末尾(境目をまたぐ並びも探すため)  # キャラ選択サーバーのポート(途中から読み始めても判定できるように)
         self.conn = {}          # 接続 -> {"aid":, "name":, "pending": [...], "map":, "md":}
+        self.next_map = {}      # "IP:ポート"(マップサーバーの行き先) -> (マップ名, 時刻)。新しい接続はマップ名を教わらないので引き継ぐ
         self.history = []       # MD入場の記録
         self._unk_logged = set()    # 名前の表に無いクエストを動作ログに出した番号(1回ずつ)
         self.quest_meta = {}    # qid -> {"title":, "span": 最大の残り秒}
@@ -476,8 +477,22 @@ class MDCore(object):
         if c is None:
             c = {"aid": None, "name": None, "pending": [], "map": "", "md": "",
                  "batch": None, "batch_t": 0, "batch_ok": True}
+            # マップサーバーへの新しい接続には、マップ名が届かない(行き先のマップ名は前の接続の 0071/0092/0AC7 に入っている)。
+            # 教わった行き先(IP・ポート)がこの接続と同じで、60秒以内なら、そのマップから始める(動作ログの「マップ=不明」の原因)
+            if isinstance(key, tuple) and len(key) >= 2:
+                nm = self.next_map.pop("{}:{}".format(key[0], key[1]), None)
+                if nm and 0 <= self.now() - nm[1] <= 60:
+                    c["map"], c["map_t"] = nm
             self.conn[key] = c
         return c
+
+    def _note_next_map(self, pkt, m, now):
+        """0071/0AC5/0092/0AC7 の行き先(IP@22・ポート@26)に、行き先のマップ名を覚える。"""
+        if len(pkt) >= 28 and m:
+            (port,) = struct.unpack_from("<H", pkt, 26)
+            self.next_map["{}.{}.{}.{}:{}".format(*pkt[22:26], port)] = (m, now)
+            for k in [k for k, v in self.next_map.items() if now - v[1] > 60]:
+                del self.next_map[k]
 
     def where(self):
         """キャラごとの「いまいる場所」: {名前: {"map", "md"(MDの中だけ), "t"}}"""
@@ -577,6 +592,10 @@ class MDCore(object):
             return
         if op in (OP_CHAR_TO_MAP, OP_CHAR_TO_MAP2):
             (gid,) = struct.unpack_from("<I", pkt, 2)
+            m = cstr(pkt[6:22]) if len(pkt) >= 22 else ""
+            m = m[:-4] if m.endswith(".gat") else m
+            if MAP_NAME_OK.fullmatch(m):
+                self._note_next_map(pkt, m, now)
             name = self.gid_name.get(gid)
             self.log("[MD] キャラ選択: GID {} → {}".format(gid, name or "(名前不明・自分の名前の通信待ち)"))
             self.selected = (now, name) if name else None
@@ -702,8 +721,8 @@ class MDCore(object):
                 # MDの中のマップ移動(ファロスの階移動など)。入った時にしか出ない上の行では分からないので、毎回ログに出す
                 self._queue(key, c, ("move", m, prev, op, now))
             if op != OP_MAPMOVE:
-                # サーバー移動は新しい接続でも覚えておく(次の接続のために)
-                self._last_map = m
+                # サーバー移動は、行き先の新しい接続でもこのマップから始める(_c)
+                self._note_next_map(pkt, m, now)
             return
 
     def _exp_gain(self, key, amount, kind, src):
