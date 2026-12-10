@@ -29,6 +29,8 @@ SLACK_MS = 300
 OFF = 3               # 歩いている途中のクリックで、前の道(まっすぐの線・ななめ先の道)からこのマスより遠ければワープ
 FAST = 0.6            # 速くなる支援の分(分かっている速さの 1/0.6 倍までは歩ける)
 LOG_MAX = 3           # 1回の中で「ワープを受け取った・跳んだ」を動作ログに出す回数
+EXIT_SEC = 20         # MD を出る前のこの秒数のうちにワープで着いて、ほとんど歩かなかった(EXIT_PTS 点以下)所は出口とみなし、
+EXIT_PTS = 2          # そのワープをつながりから外す(早く片づけた最後の階は歩くので外さない)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS packs(md TEXT PRIMARY KEY, label TEXT, entry TEXT, seq INTEGER, updated INTEGER);
@@ -93,13 +95,46 @@ def _warped(w, src, tick, now, how):
 
 
 def _unit(md, label=""):
-    """表の区切りの呼び方: 塔(タワー)は「階」、それ以外(1マップをワープで区切る MD・古城など)は「区画」。"""
-    return "階" if re.search("塔|タワー|tower", (md or "") + (label or ""), re.I) else "区画"
+    """表の区切りの呼び方: 塔(タワー)は「階」、それ以外(1マップをワープで区切る MD・古城など)は「区画」。
+    ネバーエンドタワーは MD の名前(02CD)が空で届くので、マップ名の「@never」でも塔とみなす。"""
+    return "階" if re.search("塔|タワー|tower", (md or "") + (label or ""), re.I) or md == "@never" else "区画"
 
 
 def _base_key(m):
-    """MD の名前が分からないときの表の名前: 「1@tower」→「@tower」(何番目の写しかは外す)。"""
-    return re.sub(r"^\d+@", "@", m or "?")
+    """MD の名前が分からないときの表の名前: 「@」より前をまるごと外す(「0oy1@never」→「@never」・「1@tower」→「@tower」)。
+    jRO の MD のマップ名は「写しの番号(3文字)+マップの番号(1文字)@名前」で、写しの番号は入るたびに変わるため。"""
+    return re.sub(r"^[^@]*@", "@", m or "?")
+
+
+def _room_map(m):
+    """部屋に付けるマップ名: 写しの番号を外して、マップの番号だけ残す(「0oy3@never」→「3@never」)。
+    回をまたいで同じマップの同じマスが同じ部屋になるように。「1@tower」のような形はそのまま。"""
+    return re.sub(r"^[0-9a-z]{3}(?=\d@)", "", m or "", flags=re.I)
+
+
+def _old_key(md):
+    """前の版が作った回ごとの表の名前か(「0oy1@never」のように写しの番号が残っている)。"""
+    return bool(re.match(r"^[0-9a-z]{3}\d@", md or "", re.I))
+
+
+QUEST_SEC = 120       # 入場制限のクエストが付いてからこの秒数のうちだけ、見出しの名前に使う
+
+
+def quest_hint(core, char):
+    """MD の名前(02CD)が空のときの見出し: そのキャラに少し前に付いた「…入場時間制限」のクエスト名から「…」の部分。
+    例「ネバーエンドタワー　入場時間制限」→「ネバーエンドタワー」(2026-11-29 の動作ログ: 1階に入ったときに付く)。
+    週の2回目からは付かない(前の分が残っている)ので、見出しは1回目に覚えたものを使い続ける。core = md_core.MDCore。"""
+    try:
+        ch = core.chars.get(char) or {}
+        now = core.now()
+        best, bt = "", -1
+        for qid, q in list((ch.get("quests") or {}).items()):
+            t, s = core.title(qid), q.get("since") or 0
+            if "入場時間制限" in t and now - s <= QUEST_SEC and s > bt:
+                best, bt = t, s
+        return re.sub(r"[\s　]*入場時間制限.*$", "", best).strip()
+    except Exception:
+        return ""
 
 
 def _line(x0, y0, x1, y1):
@@ -131,6 +166,39 @@ class MapDB(object):
             self.ok = False
             self.db = None
             self.log("[マップDB] 開けませんでした: {}".format(e))
+            return
+        try:
+            self._migrate()
+        except sqlite3.Error as e:
+            self.log("[マップDB] 前の版の表を引き継げませんでした: {}".format(e))
+
+    def _migrate(self):
+        """前の版(v2.58.112)の表を今の形にする(開くたびに呼ぶ。済んでいれば何もしない)。
+        1. 回ごとに分かれた表(「0oy1@never」「04e1@slug」など。MD の名前が空の MD)のうち、部屋がいちばん多い(同じなら新しい)
+           1つを「@never」のような回をまたぐ名前に移す。「@never」がもうあれば移さない。ほかの回ごとの表は消さずに残す
+           (部屋の番号が表ごとに別なので、まとめると部屋が重なる。いらなければ画面の「表を消す」で消せる)。
+        2. 部屋・出入口のマップ名から写しの番号を外す(「0oy3@never」→「3@never」。2回目で同じマスが同じ部屋になるように)。"""
+        d = self.db
+        rows = d.execute("SELECT p.md, p.updated, (SELECT COUNT(*) FROM rooms r WHERE r.md=p.md) FROM packs p").fetchall()
+        have = {md for md, _, _ in rows}
+        groups = {}
+        for md, upd, n in rows:
+            if _old_key(md):
+                groups.setdefault(_base_key(md), []).append((n, upd or 0, md))
+        for key, olds in groups.items():
+            if key in have:
+                continue
+            n, _, md = max(olds)
+            for t in ("packs", "rooms", "cells", "warps", "doors", "hits", "ails", "runs"):
+                d.execute("UPDATE {} SET md=? WHERE md=?".format(t), (key, md))
+            have.add(key)
+            self.log("[マップDB] 前の版の回ごとの表「{}」(部屋 {})を「{}」に移しました。ほかの回ごとの表 {} 件はそのまま残します".format(md, n, key, len(olds) - 1))
+        for t in ("rooms", "doors"):
+            for (m,) in d.execute("SELECT DISTINCT map FROM {}".format(t)).fetchall():
+                nm = _room_map(m)
+                if nm != m:
+                    d.execute("UPDATE OR REPLACE {} SET map=? WHERE map=?".format(t), (nm, m))
+        d.commit()
 
     # ---------- 表の読み書き ----------
     def pack(self, md):
@@ -138,11 +206,13 @@ class MapDB(object):
         if p is not None:
             return p
         p = md_pack.Pack(min_pts=1)          # 通信の座標は正確なので、ワープで着いて1歩でも部屋にする
+        p.tower = _unit(md, self.labels.get(md, "")) == "階"
         if self.db is not None:
             with self.lock:
                 row = self.db.execute("SELECT label, entry, seq FROM packs WHERE md=?", (md,)).fetchone()
                 if row:
                     self.labels[md] = row[0] or ""
+                    p.tower = _unit(md, self.labels[md]) == "階"
                     p.entry, p._seq = row[1], row[2] or 0
                     cells = {}
                     for rid, x, y in self.db.execute("SELECT rid, x, y FROM cells WHERE md=?", (md,)):
@@ -190,8 +260,20 @@ class MapDB(object):
                 self.log("[マップDB] 書けませんでした: {}".format(e))
 
     # ---------- 通信から(読むスレッド) ----------
-    def pos(self, key, char, m, x, y, warp, md_name="", now=None, src=None, tick=None, speed=None, how=None):
+    def _set_label(self, md, label):
+        """表の見出し(MD の名前)。塔かどうか(階の数え方)も変わるので数え直す。"""
+        if not label or self.labels.get(md) == label:
+            return
+        self.labels[md] = label
+        p = self.pack(md)
+        p.tower = _unit(md, label) == "階"
+        p._floors()
+        self.dirty.add(md)
+
+    def pos(self, key, char, m, x, y, warp, md_name="", now=None, src=None, tick=None, speed=None, how=None, hint=None):
         """自分の位置。warp=True はマップ移動の通信(0091/0092/0AC7。同じマップの中のワープも)。
+        hint = MD の名前が空のときに見出しに使う名前(入場制限のクエスト名から。文字列か、呼ぶと文字列を返すもの)。
+        表の名前(md)には使わない(クエストは週の最初に入ったときしか付かないので、名前に使うと回ごとに表が分かれる)。
         src = いま実際にいるマス(歩きはじめ 0087 の出発点・止まった 0088/01FF の位置)、tick = 0087 のサーバーの時刻(ミリ秒)、
         speed = 1マスの時間(ミリ秒)、how = "walk"(0087)/"stop"(0088)/"slide"(01FF)/"login"(02EB)。
         分かるときだけ、いるはずの所にいなければワープとみなす(同じマップの中のワープで通信が来ない MD 用。_warped)。"""
@@ -199,9 +281,10 @@ class MapDB(object):
         with self.lock:
             r = self.runs.get(key)
             if not m or "@" not in m:
-                if r:
-                    self._end(key)
+                for k in [k for k, o in self.runs.items() if k == key or (char and o.get("char") == char)]:
+                    self._end(k, left=now)           # MD を出た(サーバーが変わると別の接続になるので、同じキャラの回も終える)
                 return
+            m = _room_map(m)                         # 写しの番号を外す(回をまたいで同じ部屋になるように)
             if r is not None and md_name and r.get("md_name") and md_name != r["md_name"]:
                 self._end(key)                       # 別の MD に入りなおした
                 r = None
@@ -221,14 +304,20 @@ class MapDB(object):
                 else:
                     r["buf"].append((m, x, y, warp, (src, tick, speed, how, now)))
                     return
+            if not r["md_name"] and not self.labels.get(r["md"]) and hint:
+                try:
+                    h = hint() if callable(hint) else hint
+                except Exception:
+                    h = ""
+                self._set_label(r["md"], h)
             self._feed(r, m, x, y, warp, (src, tick, speed, how, now))
 
     def _start(self, r, md_name):
         md = md_name or _base_key(r["first_map"])
         r["md"], r["md_name"] = md, md_name
-        if md_name:
-            self.labels[md] = md_name
         p = self.pack(md)
+        if md_name:
+            self._set_label(md, md_name)
         r["n0"] = len(p.rooms)
         r["snap"] = md_pack.Pack()           # 「座標だけ」の試験用: この回の前までの表の写し(この回で覚えた分で甘くならないように)
         r["snap"].rooms = {k: {"map": v["map"], "cells": set(v["cells"]), "n": v["n"], "floor": v["floor"]} for k, v in p.rooms.items()}
@@ -263,9 +352,11 @@ class MapDB(object):
             first = r["entered"] and seg is None
             if seg is not None and seg["rid"]:
                 r["prev"] = seg["rid"]               # 短すぎて部屋にしなかった区切りは飛ばして、その前の部屋からのワープにする
-            r["seg"] = p.seg_begin(m, ax, ay, r["prev"], first)
+            r["seg"] = p.seg_begin(m, ax, ay, r["prev"], first, set(r["rooms"]) if p.tower else None)
+            r["seg_t"], r["seg_n"] = now, 0
             if jump:
                 p.seg_add(r["seg"], ax, ay)
+        r["seg_n"] = r.get("seg_n", 0) + 1
         last = r.get("last")
         if new and not jump:
             start = None                             # ワープで着いた点そのもの
@@ -306,10 +397,17 @@ class MapDB(object):
                 else:
                     r["bad"] += 1
 
-    def _end(self, key):
+    def _end(self, key, left=None):
+        """回の終わり。left = MD を出た時刻(出たと分かるときだけ)。
+        出る前 EXIT_SEC 秒のうちにワープで着いて EXIT_PTS 点以下しか動かなかった所は出口なので、そのワープをつながりから外す。
+        (塔で出るときに下の階へ戻されるワープは、すでにいた部屋へ戻るので seg_begin の visited でもつながりにしない)"""
         r = self.runs.pop(key, None)
         if not r or not r.get("md"):
             return
+        seg = r.get("seg")
+        if left is not None and seg is not None and seg.get("prev") and left - r.get("seg_t", 0) <= EXIT_SEC and r.get("seg_n", 0) <= EXIT_PTS:
+            if self.pack(r["md"]).drop_arrival(seg):
+                self.log("[マップDB] {}: MD を出る直前のワープ({}→{})は出口なので、部屋のつながりに入れません".format(r["md"], seg["prev"], seg["rid"]))
         new = len(self.pack(r["md"]).rooms) - r.get("n0", 0)
         self.q_runs.append((r["md"], int(r["t0"]), int(r.get("t", r["t0"])), r["char"], r["pts"], r["ok"], r["multi"], r["bad"], r["unk"], len(r["rooms"]), new))
         self.dirty.add(r["md"])

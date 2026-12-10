@@ -306,6 +306,157 @@ try:
     check("行き先を4マス通り越した所から → ワープ", map_db._warped(W, (34, 10), 2600, 2.6, "walk")[0])
     S = {"s": (10, 10), "d": (10, 10), "tick": None, "t": 0, "spd": 150}
     check("止まっていたのに3マス先から歩きはじめた → ワープ", map_db._warped(S, (13, 10), 1, 5.0, "walk")[0])
+    # ---------- ネバーエンドタワーの形(2026-12-08 の実機の表から): MD の名前(02CD)が空・マップ名は回ごとに写しの番号が変わる ----------
+    # 待合所(○○○8@never・3マス・5秒)→ 1階 → … 同じマップの中のワープで4階ずつ、マップは ○○○1〜○○○7@never(28階)。
+    # 出るときは最上階から下の階(○○○6@never の、すでにいた部屋)へ戻され、すぐ外へ(サーバーが変わるので別の接続)。
+    check("表の名前: 0oy1@never・0oy3〜0oy7@never → @never", {map_db._base_key("0oy%d@never" % i) for i in (1, 3, 4, 5, 6, 7)} == {"@never"})
+    check("表の名前: 00w1@slug・04e1@slug → @slug", map_db._base_key("00w1@slug") == map_db._base_key("04e1@slug") == "@slug")
+    check("部屋のマップ名: 0oy3@never → 3@never(1@tower はそのまま)", map_db._room_map("0oy3@never") == "3@never" and map_db._room_map("1@tower") == "1@tower")
+    check("ネバーエンドタワーは名前が無くても「階」", map_db._unit("@never", "") == "階" and map_db._unit("@slug", "") == "区画")
+    TF = 28
+
+    def tower_run(inst, rng):
+        """[(本当の階(0 = 待合所), マップ名, x, y, warp, 秒)]"""
+        out = [(0, inst + "8@never", 50, 50, True, 1.0), (0, inst + "8@never", 51, 50, False, 2.0), (0, inst + "8@never", 52, 50, False, 2.0)]
+        for k in range(TF):
+            m = "%s%d@never" % (inst, k // 4 + 1)
+            x0, y0 = room_xy(k % 4)
+            x, y = x0 + 2, y0 + 2
+            out.append((k + 1, m, x, y, True, 1.0))
+            for _ in range(rng.randint(3, 6)):
+                x = min(x0 + SIZE - 1, max(x0, x + rng.randint(-4, 12)))
+                y = min(y0 + SIZE - 1, max(y0, y + rng.randint(-4, 12)))
+                out.append((k + 1, m, x, y, False, 1.0))
+            out.append((k + 1, m, x0 + SIZE - 3, y0 + SIZE - 3, False, 1.0))
+        x0, y0 = room_xy(3)
+        out.append((24, inst + "6@never", x0 + 2, y0 + 2, True, 1.0))     # 出口: 24 階(○○○6 の最後の階)の入口へ戻される
+        return out
+
+    logs = []
+    db5 = map_db.MapDB(os.path.join(tmp, "tower.db"), log=logs.append)
+    T5 = "Fox_Tower@1.2.3.4"
+    t = time.time() - 7200
+    for fl, m, x, y, w, dt in tower_run("0oy", random.Random(1)):
+        t += dt
+        db5.pos("t1", T5, m, x, y, w, "", now=t, hint=(lambda: "ネバーエンドタワー") if fl >= 1 else (lambda: ""))
+    t += 2
+    db5.pos("t2", T5, "prontera", 150, 150, True, "", now=t)             # 別の接続で外に出た
+    L = db5.md_list()
+    check("1回目: 表は「@never」1つ(回ごとの番号つきの表を作らない)", [x["md"] for x in L] == ["@never"], str([x["md"] for x in L]))
+    check("1回目: 見出しは入場制限のクエスト名「ネバーエンドタワー」", L and L[0]["label"] == "ネバーエンドタワー", L and L[0]["label"])
+    check("別の接続で外に出たら、前の接続の回も終わる", not db5.runs, str(list(db5.runs)))
+    v5 = db5.md_view("@never")
+    fl0 = [r for r in v5["rooms"] if r["floor"] == 0]
+    fl1 = [r for r in v5["rooms"] if r["floor"] == 1]
+    check("入口(待合所)は 0(=入口)で、1 階は 1 つ目の本当の階", len(fl0) == 1 and fl0[0]["map"] == "8@never" and len(fl1) == 1 and fl1[0]["map"] == "1@never",
+          str([(r["floor"], r["map"], r["cells"]) for r in v5["rooms"]][:3]))
+    check("1回目: 部屋 29(待合所+28階)・いちばん奥 28 階", len(v5["rooms"]) == TF + 1 and v5["deep"] == TF, "部屋 %d・奥 %s" % (len(v5["rooms"]), v5["deep"]))
+    check("出るときのワープ(最上階→下の階)はつながりにしない(つながり 28 本)", v5["warps"] == TF and ("R29", "R25") not in db5.pack("@never").warps,
+          "つながり %d" % v5["warps"])
+    check("部屋のマップ名に写しの番号が残らない", all(not map_db._old_key(r["map"]) for r in v5["rooms"]))
+
+    # 2回目: 写しの番号が変わる(0pz)・週の2回目なのでクエストは付かない
+    right = wrong = 0
+    bad = []
+    for fl, m, x, y, w, dt in tower_run("0pz", random.Random(2))[:-1]:
+        t += dt
+        db5.pos("t3", T5, m, x, y, w, "", now=t, hint=lambda: "")
+        n = db5.now_view()[0]
+        if n.get("floor") is not None:
+            if n["floor"] == fl:
+                right += 1
+            else:
+                wrong += 1
+                bad.append((fl, n["floor"]))
+    n = db5.now_view()[0]
+    check("2回目: 同じ「@never」の表を使う", n.get("md") == "@never" and n.get("label") == "ネバーエンドタワー", "%s / %s" % (n.get("md"), n.get("label")))
+    check("2回目: 「いま○階」がすべて正しい(入口は入口・1階は1階)", wrong == 0 and right > 150, "正 %d・誤 %d %s" % (right, wrong, bad[:5]))
+    T = n["test"]
+    check("2回目: 座標だけの試験で当たりがある(1回目の表が使えている)", T["n"] > 100 and T["ok"] > 0, str(T))
+    db5.pos("t3", T5, "prontera", 150, 150, True, "", now=t + 1)
+    check("2回目のあとも部屋 29(増えない)", len(db5.md_view("@never")["rooms"]) == TF + 1)
+    # 3回目: 出口(下の階)に戻されてから 30 秒歩き回って出た(出る直前の判定には当たらない)→ すでにいた部屋へ戻るワープなのでつながりにしない
+    run3 = tower_run("0qa", random.Random(3))
+    x0, y0 = room_xy(3)
+    for fl, m, x, y, w, dt in run3 + [(24, "0qa6@never", x0 + 4 + i, y0 + 6, False, 6.0) for i in range(5)]:
+        t += dt
+        db5.pos("t4", T5, m, x, y, w, "", now=t)
+    db5.pos("t4", T5, "prontera", 150, 150, True, "", now=t + 1)
+    check("下の階へ戻されて歩き回っても、戻るワープはつながりにしない(つながり 28 本のまま)", db5.md_view("@never")["warps"] == TF, str(db5.md_view("@never")["warps"]))
+    db5.close()
+    db5 = map_db.MapDB(os.path.join(tmp, "tower.db"))
+    v5 = db5.md_view("@never")
+    check("開き直しても入口 0・奥 28 階・見出しが残る", v5["deep"] == TF and v5["rooms"][0]["floor"] == 0 and v5["label"] == "ネバーエンドタワー")
+    db5.close()
+
+    # 区画の MD(名前なし・@slug): 出る直前にワープで着いて動かなかった所は出口 → つながりにしない。区画の数え方は入口が 1 のまま
+    db6 = map_db.MapDB(os.path.join(tmp, "slug.db"), log=logs.append)
+    S6 = "Fox_Slug@1.2.3.4"
+    t = time.time() - 3600
+
+    def slug_run(inst, key):
+        global_t = [t]
+        seq = []
+        for k in range(4):
+            x0, y0 = 10 + k * 40, 10
+            seq += [(inst + "1@slug", x0 + 2, y0 + 2, True)] + [(inst + "1@slug", x0 + 2 + j * 3, y0 + 5, False) for j in range(1, 5)]
+        seq.append((inst + "1@slug", 200, 200, True))                    # 出口へワープ → すぐ外へ
+        for m, x, y, w in seq:
+            global_t[0] += 2
+            db6.pos(key, S6, m, x, y, w, "", now=global_t[0])
+        db6.pos(key, S6, "prontera", 150, 150, True, "", now=global_t[0] + 3)
+        return global_t[0] + 10
+
+    t = slug_run("00w", "s1")
+    t = slug_run("04e", "s2")
+    L6 = db6.md_list()
+    v6 = db6.md_view("@slug")
+    check("00w1@slug と 04e1@slug は同じ「@slug」の表", [x["md"] for x in L6] == ["@slug"] and v6["runs"] and len(v6["runs"]) == 2, str([x["md"] for x in L6]))
+    check("区画: 入口は区画1・奥は区画4(出口へのワープはつながりにしない)", v6["warps"] == 3 and v6["deep"] == 4 and min(r["floor"] or 99 for r in v6["rooms"]) == 1,
+          "つながり %d・奥 %s" % (v6["warps"], v6["deep"]))
+    check("出口のワープを外したことを動作ログに出す", any("出口" in s for s in logs))
+    db6.close()
+
+    # 前の版の DB(回ごとの表「0oy1@never」「0ab1@never」)を開くと、部屋の多いほうが「@never」に移る
+    import sqlite3
+    op = os.path.join(tmp, "old.db")
+    c = sqlite3.connect(op)
+    c.executescript(map_db.SCHEMA)
+    c.executemany("INSERT INTO packs VALUES(?,?,?,?,?)", [("0oy1@never", "", "R1", 2, 100), ("0ab1@never", "", "R1", 1, 200), ("汚染された次元", "汚染された次元", "R1", 1, 50)])
+    c.executemany("INSERT INTO rooms VALUES(?,?,?,?)", [("0oy1@never", "R1", "0oy8@never", 1), ("0oy1@never", "R2", "0oy1@never", 1),
+                                                       ("0ab1@never", "R1", "0ab8@never", 1), ("汚染された次元", "R1", "4@ghc1", 1)])
+    c.executemany("INSERT INTO cells VALUES(?,?,?,?)", [("0oy1@never", "R1", 50, 50), ("0oy1@never", "R2", 12, 12), ("0ab1@never", "R1", 50, 50), ("汚染された次元", "R1", 5, 5)])
+    c.executemany("INSERT INTO warps VALUES(?,?,?,?)", [("0oy1@never", "R1", "R2", 1)])
+    c.executemany("INSERT INTO doors VALUES(?,?,?,?,?)", [("0oy1@never", "0oy1@never", 12, 12, "R2")])
+    c.execute("INSERT INTO hits(md, rid, t, dmg) VALUES('0oy1@never', 'R2', ?, 100)", (int(time.time()),))
+    c.commit()
+    c.close()
+    mlog = []
+    db7 = map_db.MapDB(op, log=mlog.append)
+    L7 = {x["md"]: x for x in db7.md_list()}
+    check("前の版の表: 部屋の多い「0oy1@never」が「@never」に移り、もう1つは残る", set(L7) == {"@never", "0ab1@never", "汚染された次元"} and L7["@never"]["rooms"] == 2 and L7["@never"]["hits"] == 1,
+          str({k: v["rooms"] for k, v in L7.items()}))
+    v7 = db7.md_view("@never")
+    check("前の版の表: マップ名から写しの番号を外し、入口が 0・1 階が 1", sorted((r["map"], r["floor"]) for r in v7["rooms"]) == [("1@never", 1), ("8@never", 0)],
+          str([(r["map"], r["floor"]) for r in v7["rooms"]]))
+    check("前の版の表: 名前のある表には触らない", db7.md_view("汚染された次元")["rooms"][0]["map"] == "4@ghc1")
+    db7.close()
+    db7 = map_db.MapDB(op)
+    check("前の版の表: 2回目に開いても何も変えない", {x["md"] for x in db7.md_list()} == {"@never", "0ab1@never", "汚染された次元"})
+    db7.close()
+
+    # 入場制限のクエスト名(md_core の形をまねる)
+    class FakeCore(object):
+        chars = {T5: {"quests": {1: {"since": 1000}, 2: {"since": 400}, 3: {"since": 990}}}}
+
+        def now(self):
+            return 1030
+
+        def title(self, q):
+            return {1: "ネバーエンドタワー　入場時間制限", 2: "古い　入場時間制限", 3: "ネバーエンドタワー　再入場可能時間"}[q]
+    check("入場制限のクエスト名から見出し「ネバーエンドタワー」", map_db.quest_hint(FakeCore(), T5) == "ネバーエンドタワー")
+    check("付いてから時間がたったクエストは使わない", map_db.quest_hint(FakeCore(), "誰か") == "" and
+          (lambda fc: (setattr(fc, "now", lambda: 1300), map_db.quest_hint(fc, T5))[1])(FakeCore()) == "")
 finally:
     shutil.rmtree(tmp, ignore_errors=True)
 

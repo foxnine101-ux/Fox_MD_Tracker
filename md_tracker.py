@@ -2450,7 +2450,8 @@ def main():
             global MAPDB
             MAPDB = map_db.MapDB(MAPDB_FILE, log=print)
             if MAPDB.ok:
-                DMG.on_pos = lambda key, char, m, x, y, warp, **mv: MAPDB.pos(key, char, m, x, y, warp, (core.conn.get(key) or {}).get("md", ""), **mv)
+                DMG.on_pos = lambda key, char, m, x, y, warp, **mv: MAPDB.pos(key, char, m, x, y, warp, (core.conn.get(key) or {}).get("md", ""),
+                                                                                       hint=lambda: map_db.quest_hint(core, char), **mv)
                 DMG.on_hit = MAPDB.hit
                 DMG.on_ail = MAPDB.ail
                 atexit.register(MAPDB.close)

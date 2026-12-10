@@ -19,10 +19,10 @@ async function mdbPoll(force) {
 
 const mdbPct = (a, n) => n ? Math.round(a * 100 / n) + "%" : "-";
 // 区切りの呼び方: 塔は「3階」、1マップをワープで区切る MD・古城などは「区画3」(入口から何回ワープしたか)
-const mdbF = (f, unit) => f ? (unit === "階" ? f + "階" : "区画" + f) : "?";
+const mdbF = (f, unit) => f === 0 ? "入口" : f ? (unit === "階" ? f + "階" : "区画" + f) : "?";   // 0 = 塔の入口(待合所)
 function mdbNow(n) {
   if (n.wait) return `<b>${esc(n.char)}</b>: MD の名前を待っています…`;
-  const where = n.floor ? `<b style="font-size:1.25em">${mdbF(n.floor, n.unit)}</b> <span class="muted">(部屋 ${esc(n.rid)}・${esc(n.map)})</span>` : `<span class="muted">部屋を決めています…</span>`;
+  const where = n.floor != null ? `<b style="font-size:1.25em">${mdbF(n.floor, n.unit)}</b> <span class="muted">(部屋 ${esc(n.rid)}・${esc(n.map)})</span>` : `<span class="muted">部屋を決めています…</span>`;
   const first = n.known ? "" : ` <span class="tag" title="前の回までの表に無い部屋。いま覚えています">はじめての部屋</span>`;
   const T = n.test || {};
   const test = T.n ? `<div class="muted" style="margin-top:4px" title="前の回までの表だけで、座標だけ(マップ名なし)で当てたら、通信で分かった部屋と合っていたか">座標だけで当てた試験: 当たり ${mdbPct(T.ok, T.n)}・候補が複数 ${mdbPct(T.multi, T.n)}・外れ ${mdbPct(T.bad, T.n)}・分からない ${mdbPct(T.unk, T.n)}（${fmtN(T.n)} 点）${n.guess_floor && n.guess_floor.length ? `　いまの候補: ${n.guess_floor.map((f) => mdbF(f, n.unit)).join("・")}` : ""}</div>`
