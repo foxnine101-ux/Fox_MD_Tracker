@@ -42,6 +42,7 @@ class Servers(object):
         self._tail = {}         # ログインの接続 -> 前のかたまりの末尾(境目をまたぐ並び用)
         self.alias = {}         # IP -> 同じワールドの代表の IP(同じワールドで IP が別のとき)
         self.on_merge = None    # (古い IP, 代表の IP): まとめたとき(記録の「名前@古い IP」を付けかえる用)
+        self._merging = False   # merge_map_servers の最中(link からの呼び直しを止める)
         self.changed = False
 
     # ---------- 保存 ----------
@@ -79,9 +80,10 @@ class Servers(object):
             self.log("[サーバー] {}({}) と {}({}) は別のワールドなのでまとめません{}".format(a, na, b, nb, "({})".format(why) if why else ""))
             return None
         ka, kb = self.known.get(a) or {}, self.known.get(b) or {}
-        # 代表は先に見た IP(今までの記録をそのまま使う)。どちらも同じなら IP の小さい方(毎回同じに決まるように)
+        # 代表はワールド名の分かっている IP(キャラ選択サーバー)。どちらも同じなら先に見た IP(今までの記録をそのまま使う)、
+        # それも同じなら IP の小さい方(毎回同じに決まるように)。マップサーバーの IP を代表にしない
         fa, fb = ka.get("first") or float("inf"), kb.get("first") or float("inf")
-        root, old = (a, b) if (fa, a) <= (fb, b) else (b, a)
+        root, old = (a, b) if (not na, fa, a) <= (not nb, fb, b) else (b, a)
         self.alias[old] = root
         for k, v in list(self.alias.items()):
             if v == old:
@@ -109,21 +111,69 @@ class Servers(object):
             old, root, "「{}」".format(self.names.get(root)) if self.names.get(root) else "", root, "({})".format(why) if why else ""))
         if self.on_merge:
             self.on_merge(old, root)
+        if not self._merging:
+            self.merge_map_servers()    # まとめたことで、マップサーバーのかたまりの行き先のワールドが決まることがある
         return root
 
     def merge_map_servers(self):
         """ワールド名の無い IP が、実はマップサーバー(キャラ選択サーバーが教えた行き先 = addr に IP:ポート がある)なら、
-        行き先を教えたワールドへまとめる(前の版は、読み違いのアカウントID でマップサーバーの接続をキャラ選択サーバーとみなすことがあった)。"""
-        for ip in list(self.known):
-            if self.names.get(ip) or ip not in self.known:
+        行き先を教えたワールドへまとめる(前の版は、読み違いのアカウントID でマップサーバーの接続をキャラ選択サーバーとみなすことがあった)。
+
+        同じワールドのマップサーバーがいくつもあると(Breidablik は 18.182.57.201〜.205)、前の版ではその1つ1つが
+        「ワールド」として記録され、行き先を教え合っていた(.203 の接続が .205 を教え、.205 の接続が .202 を教え…)。
+        1つの IP ごとに「教えたワールドが1つだけ」を見ると、どれも2つ以上になってまとまらない(2026-12-10 の利用者のログ)。
+        → 行き先のつながり(マップサーバーの IP ↔ それを教えたサーバー)を1つのかたまりとして見て、
+          ・かたまりの中のワールド名が1つ → 名前の無い IP を全部そのワールドへ
+          ・名前が無い → 全部を1つに(代表は先に見た IP。あとでワールドが分かれば、そのときまとまる)
+          ・名前が2つ以上 → まとめない(2つのワールドを同時に遊んで行き先を取り違えたかもしれないので)"""
+        if self._merging:
+            return 0
+        self._merging = True
+        try:
+            return self._merge_map_servers()
+        finally:
+            self._merging = False
+
+    def _merge_map_servers(self):
+        par = {}
+
+        def find(x):
+            par.setdefault(x, x)
+            while par[x] != x:
+                par[x] = par[par[x]]
+                x = par[x]
+            return x
+
+        for a, v in list(self.addr.items()):
+            h, _, port = a.rpartition(":")
+            if not v or not h or not port.isdigit() or int(port) == CHAR_PORT:
                 continue
-            dest = set()
-            for a, v in self.addr.items():
-                h, _, port = a.rpartition(":")
-                if h == ip and port.isdigit() and int(port) != CHAR_PORT and v and self.canon(v) != self.canon(ip):
-                    dest.add(self.canon(v))
-            if len(dest) == 1:
-                self.link(ip, dest.pop(), "マップサーバーの IP だった")
+            x, y = self.canon(h), self.canon(v)
+            if x != y:
+                par[find(x)] = find(y)
+        groups = {}
+        for x in list(par):
+            groups.setdefault(find(x), []).append(x)
+        n = 0
+        for members in groups.values():
+            names = {self.names.get(m) for m in members if self.names.get(m)}
+            if len(names) > 1:
+                self.log("[サーバー] マップサーバーの行き先が別のワールド({})にまたがるのでまとめません: {}".format(
+                    "・".join(sorted(names)), ", ".join(sorted(members))))
+                continue
+            named = [m for m in members if self.names.get(m)]
+            loose = sorted((m for m in members if m in self.known and not self.names.get(m)),
+                           key=lambda m: ((self.known[m].get("first") or float("inf")), m))
+            if named:
+                target = self.canon(named[0])
+            elif len(loose) >= 2:
+                target = loose[0]
+            else:
+                continue
+            for m in loose:
+                if self.canon(m) != self.canon(target) and self.link(m, target, "マップサーバーの IP だった"):
+                    n += 1
+        return n
 
     def merge_by_name(self):
         """ログインで届いたワールド名が同じ IP どうしをまとめる(記録のある IP だけ)。"""
