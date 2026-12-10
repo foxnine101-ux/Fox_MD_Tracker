@@ -1,5 +1,6 @@
 """公開の流れを1回で: 検査 → VERSION を上げる → release_notes.md → コミット → push → GitHub Actions の成功まで待つ
-→ できた exe に署名する(tools/sign_release.py。署名の鍵がこの PC にあるとき)。
+→ できた exe に署名する(tools/sign_release.py。署名の鍵がこの PC にあるとき)
+→ exe・zip・.sig を Cloudflare の R2 にも置いて latest.json を書きかえる(tools/r2_publish.py。アプリはまずここを見る)。
 
 使い方:  python tools/release.py <新しい版 例 2.37.6> <コミットのメッセージ(日本語)> --notes <公開メモのファイル>
   公開メモは先頭の行が見出し(「・…（v2.37.6）」)、続きが「  - …」の箇条書き。
@@ -64,13 +65,23 @@ sys.path.insert(0, ROOT)
 import update_sign
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 import sign_release
+import r2_publish
 if sign_release.load_secret() is None:
     if update_sign.enforced():
         sys.exit("\n!!! 署名の鍵がこの PC にありません。v%s は署名されていないので、利用者のアプリは自動アップデートしません。\n"
-                 "    鍵のある PC で  python tools/sign_release.py sign %s  を実行してください" % (a.version, a.version))
+                 "    鍵のある PC で  python tools/sign_release.py sign %s  →  python tools/r2_publish.py %s  を実行してください"
+                 % (a.version, a.version, a.version))
     print("署名の鍵が無いので署名はしません(署名を使い始める前なので、今までどおり更新できます)")
-    sys.exit(0)
-s = run(sys.executable, os.path.join("tools", "sign_release.py"), "sign", a.version, check=False)
-print(s.stdout.strip(), s.stderr.strip())
-if s.returncode:
-    sys.exit("\n!!! 署名を置けませんでした。もう一度  python tools/sign_release.py sign %s  を実行してください" % a.version)
+else:
+    s = run(sys.executable, os.path.join("tools", "sign_release.py"), "sign", a.version, check=False)
+    print(s.stdout.strip(), s.stderr.strip())
+    if s.returncode:
+        sys.exit("\n!!! 署名を置けませんでした。もう一度  python tools/sign_release.py sign %s  →  python tools/r2_publish.py %s  を実行してください"
+                 % (a.version, a.version))
+
+# Cloudflare(R2 + Worker fox-md-update)にも置く。失敗しても GitHub のリリースはできているので、アプリは GitHub から更新できる
+try:
+    r2_publish.publish(a.version)
+except SystemExit as e:
+    sys.exit("\n!!! Cloudflare に置けませんでした(%s)。\n    直してから  python tools/r2_publish.py %s  を実行してください"
+             "(アプリは Cloudflare に新しい版が無いあいだ、前の版のままです)" % (e, a.version))

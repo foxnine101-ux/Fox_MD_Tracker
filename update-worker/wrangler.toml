@@ -1,0 +1,17 @@
+# Fox_MD_Tracker の配布と自動更新(Cloudflare Worker「fox-md-update」)
+#   公開:  update-worker で  npx wrangler deploy
+#   管理用トークン: npx wrangler secret put ADMIN_TOKEN(値はどこにも書かない。tools/update_admin.py が作って入れる)
+name = "fox-md-update"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+workers_dev = true
+
+# exe・zip・.sig・latest.json の置き場所(書き込みは Resi の wrangler から直接。Worker は読むだけ)
+[[r2_buckets]]
+binding = "RELEASES"
+bucket_name = "fox-md-releases"
+
+# 台数の記録(ランダムな番号 → 版。14日で消える)
+[[kv_namespaces]]
+binding = "PINGS"
+id = "85acfda6ddd2470486cd8cb5247d4235"
