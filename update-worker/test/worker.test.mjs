@@ -63,6 +63,7 @@ ok(r.status === 200 && r.headers.get("Content-Type") === "application/zip", "HEA
 ok((await call("/dl/2.58.114/nai.exe")).status === 404, "無いファイルは 404");
 ok((await call("/dl/..%2F/latest.json")).status === 404, "変な版は 404");
 ok((await call("/dl/2.58.114/a.txt")).status === 404, "exe・zip・sig 以外は 404");
+ok((await call("/dl/2.58.114/%E0%A4%A.exe")).status === 404 && (await call("/dl/%zz/Fox_MD_Tracker.exe")).status === 404, "壊れた % は 500 でなく 404");
 ok((await call("/latest.json", { method: "POST" })).status === 405, "書き込みの口は無い(POST は 405)");
 
 // 台数

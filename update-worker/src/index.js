@@ -167,7 +167,16 @@ export default {
       return json(absolutize(info, url.origin), 200, { "Cache-Control": "no-cache" });
     }
     const m = path.match(/^\/dl\/([^/]+)\/([^/]+)$/);
-    if (m) return download(request, env, decodeURIComponent(m[1]), decodeURIComponent(m[2]));
+    if (m) {
+      let ver, file;
+      try {
+        ver = decodeURIComponent(m[1]);
+        file = decodeURIComponent(m[2]);
+      } catch {
+        return text("not found", 404); // 「%zz」のような壊れた % は 500 にせず 404
+      }
+      return download(request, env, ver, file);
+    }
     if (path === "/") return page(env, url.origin);
     if (path === "/admin/versions") return adminVersions(request, env);
     if (path === "/robots.txt") return text("User-agent: *\nDisallow: /\n");
