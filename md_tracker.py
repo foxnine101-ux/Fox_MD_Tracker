@@ -45,6 +45,7 @@ import md_core
 import muscle_core         # マッスルマーチ(24th)の20分サイクルと通知のタイミング
 import quest_names
 import server_core          # どのサーバー(ワールド)の通信か。記録しないサーバーを読み飛ばす
+import instance_check       # 別の場所の exe が動いていないか・自動起動の行き先(歯車の「修復」・二重起動のとき)
 import ratorio_core         # ROラトリオHub(計算機)をフォークから取り込んで配る
 import loc_core             # 道のり記録(試験): MD の中のマップ移動・座標・被ダメを1行ずつ残す(この PC だけ)
 import screen_loc           # 画面の座標の読み取り(試験): ミニマップ下の座標を画面から読んで、通信の座標と比べる
@@ -224,6 +225,7 @@ def find_ro_dir(cfg):
 
 
 _MUTEX = None
+MUTEX_NAME = "Local\\Fox_MD_Tracker_single_instance"     # 別の場所の exe どうしでも同じ名前(片方しか動かない)
 
 
 def single_instance():
@@ -236,12 +238,14 @@ def single_instance():
             k = ctypes.WinDLL("kernel32", use_last_error=True)
             k.CreateMutexW.restype = ctypes.c_void_p
             k.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_wchar_p]
-            h = k.CreateMutexW(None, False, "Local\\Fox_MD_Tracker_single_instance")
+            h = k.CreateMutexW(None, False, MUTEX_NAME)
             if h:
                 if ctypes.get_last_error() == 183:      # ERROR_ALREADY_EXISTS = 別の Fox_MD_Tracker が動いている
                     return False
                 _MUTEX = h                                  # 持ち続ける(プロセスの終わりで解放される)
                 return True
+            if ctypes.get_last_error() == 5:            # ERROR_ACCESS_DENIED = 管理者として動いている別の Fox_MD_Tracker が持っている
+                return False                            # (前は番号ファイルの確認へ進み、番号ファイルを書かない mutex 側とすれ違って2つ動いていた)
         except Exception as e:
             print("二重起動の確認(mutex)に失敗。番号ファイルで確認します:", e)
     try:
@@ -443,6 +447,153 @@ def apply_server_alias(core):
         if new != old:
             n += merge_server_records(core, old, new)
     return n
+
+
+def _all_char_names(core):
+    """記録に出てくるキャラ名を全部(MD・キャラの情報・入場履歴・装備・被ダメ・家計簿)。"""
+    names = set(core.chars) | set(core.char_info)
+    names |= set(h.get("char") for h in core.history)
+    names |= set(v for d in (core.gid_name, core.aid_name) for v in d.values())
+    if CHARS is not None:
+        names |= set(CHARS.chars)
+    if DMG is not None:
+        for d in (DMG.stats, DMG.gstats, DMG.ails, DMG.acts):
+            names |= set(d)
+    if LEDGER is not None:
+        with LEDGER.lock:
+            names |= set(r.get("c") for r in LEDGER.rows)
+    return set(n for n in names if isinstance(n, str) and n)
+
+
+def _gid_of(core, name):
+    g = (core.char_info.get(name) or {}).get("gid")
+    if g:
+        return str(g)
+    return next((str(k) for k, v in core.gid_name.items() if v == name), None)
+
+
+def plan_plain_merge(core):
+    """サーバーを分ける前(v2.58.9x まで)の「名前」だけの記録 → 同じキャラの「名前@サーバー」の記録へ。
+    起動時の引き継ぎ(md_core._claim)は「名前@サーバー」の記録がまだ無いときだけなので、両方できてしまうと
+    同じキャラが「名前」と「名前@サーバー」の2人に分かれたまま残っていた(2026-12-11 Resi の記録: Fox_Eleven と Fox_Eleven@.201)。
+    行き先は ① 同じ名前の「名前@サーバー」が1人だけ → その人(ただし GID が両方分かっていて違えば別のキャラ → まとめない)
+            ② 2人以上(同じ名前のキャラが別のワールドにいる)→ GID が同じ人。決まらなければまとめない
+    戻り値: ([(古い名前, 新しい名前)], [(名前, 理由)])"""
+    names = _all_char_names(core)
+    by_base = {}
+    for n in names:
+        if "@" in n:
+            by_base.setdefault(n.rsplit("@", 1)[0], set()).add(n)
+    plan, skip = [], []
+    for p in sorted(n for n in names if "@" not in n):
+        cands = sorted(by_base.get(p) or ())
+        if not cands:
+            continue                                 # まだ「名前@サーバー」の記録が無い → 次にログインしたとき _claim が引き継ぐ
+        g = _gid_of(core, p)
+        if len(cands) == 1:
+            cg = _gid_of(core, cands[0])
+            if g and cg and g != cg:
+                skip.append((p, "キャラの番号(GID)がちがう({} と {})。作り直したキャラなど".format(g, cg)))
+                continue
+            plan.append((p, cands[0]))
+            continue
+        same = [c for c in cands if g and _gid_of(core, c) == g]
+        if len(same) == 1:
+            plan.append((p, same[0]))
+        else:
+            skip.append((p, "同じ名前のキャラが {} つのワールドにいて、どちらか決まらない".format(len(cands))))
+    return plan, skip
+
+
+def rename_char_everywhere(core, old, new):
+    """キャラ old の記録を全部 new へ付けかえる(両方あればまとめる)。"""
+    core.rename_char(old, new)
+    if CHARS is not None:
+        CHARS.rename_char(old, new)
+    if DMG is not None:
+        DMG.rename_char(old, new)
+    if LEDGER is not None:
+        LEDGER.rename_char(old, new)
+    for side, n in list(core.currents.items()):
+        if n == old:
+            core.currents[side] = new
+    for c in core.conn.values():
+        if c.get("name") == old:
+            c["name"] = new
+    core._claimed.discard(old)
+    core._claimed.add(new)
+    migrate_view_settings(lambda n: new if n == old else n)
+    core.changed = True
+
+
+def startup_diag():
+    """起動のしかたの調べ(画面の「修復」と動作ログ用): この exe・自動起動の行き先・別の場所で動いている exe。"""
+    st = instance_check.startup_status()
+    return {"version": VERSION, "exe": sys.executable if getattr(sys, "frozen", False) else os.path.abspath(__file__),
+            "frozen": bool(getattr(sys, "frozen", False)), "data": DATA_HOME,
+            "startup": st, "others": instance_check.other_exes() if getattr(sys, "frozen", False) else []}
+
+
+def repair_split(core, fix_startup=True):
+    """歯車の「修復」: 分かれたサーバー・キャラ・記録を1つにまとめ直す(何度押しても同じ。まとめるものが無ければ何もしない)。
+    ① 同じワールドの IP をまとめ直す(ワールド名が同じ・マップサーバーの IP だった = 起動時と同じ PR #24 の処理)→ 記録を付けかえ
+    ② 「名前」だけの古い記録を「名前@サーバー」へ(plan_plain_merge)
+    ③ 自動起動が別の場所の exe を指していたら、いまの exe に直す(公開版の exe のときだけ)
+    呼ぶ側が lock を持つこと。保存は呼んだ側(save_after_repair)。"""
+    before = len(SERVERS.known)
+    cnt = [0]
+    hook = SERVERS.on_merge
+
+    def counted(old, new):                       # link の中でまとめた分の記録の付けかえも数える
+        r = hook(old, new) if hook else merge_server_records(core, old, new)
+        cnt[0] += r or 0
+        return r
+    SERVERS.on_merge = counted
+    try:
+        SERVERS.merge_by_name()
+        SERVERS.merge_map_servers()
+        recs = apply_server_alias(core) + cnt[0]
+    finally:
+        SERVERS.on_merge = hook
+    plan, skip = plan_plain_merge(core)
+    for old, new in plan:
+        rename_char_everywhere(core, old, new)
+        print("[修復] {} の記録を {} へまとめました".format(old, new))
+    for p, why in skip:
+        print("[修復] {} はまとめませんでした: {}".format(p, why))
+    if CHARS is not None:
+        try:
+            CHARS.claim_all()
+        except Exception as e:
+            print("[修復] 装備の受け渡しの片づけに失敗:", e)
+    diag = startup_diag()
+    fixed_startup = False
+    st = diag["startup"]
+    if fix_startup and diag["frozen"] and st["on"] and not st["ok"]:
+        try:
+            import tray
+            tray.set_startup(True)
+            fixed_startup = True
+            print("[修復] Windows 起動時の自動起動を、この exe に直しました(前: {})".format(st["target"]))
+            diag["startup"] = instance_check.startup_status()
+        except Exception as e:
+            print("[修復] 自動起動を直せませんでした:", e)
+    SERVERS.changed = True
+    core.changed = True
+    out = {"ok": True, "servers_before": before, "servers_after": len(SERVERS.known), "records": recs,
+           "merged": [[o, n] for o, n in plan], "skipped": [[p, w] for p, w in skip],
+           "fixed_startup": fixed_startup, "diag": diag, "worlds": dict(SERVERS.names)}
+    print("[修復] サーバー {}→{}・IP の付けかえ {}件・名前だけの記録のまとめ {}件・まとめなかった {}件・自動起動の直し {}".format(
+        before, out["servers_after"], recs, len(plan), len(skip), "あり" if fixed_startup else "なし"))
+    return out
+
+
+def save_after_repair(core):
+    save_servers()
+    save_state(core)
+    save_accounts(core)
+    save_dmg()
+    save_chars()
 
 
 def save_servers():
@@ -797,6 +948,13 @@ def start_live_server(core, lock, cfg):
                 return self._file("web/" + m.group(1), "text/javascript; charset=utf-8")
             if DEV and path in ("/live", "/live.html"):   # 耐性リアルタイムは開発版だけ
                 return self._file("live.html", "text/html; charset=utf-8")
+            if path == "/api/repair" and self._local_only():      # 「修復」の前の下見: まとめる予定と起動のしかた(何も書きかえない)
+                with lock:
+                    plan, skip = plan_plain_merge(core)
+                    out = {"servers": len(SERVERS.known), "aliases": len(SERVERS.alias), "worlds": dict(SERVERS.names),
+                           "merged": [[o, n] for o, n in plan], "skipped": [[p, w] for p, w in skip]}
+                out["diag"] = startup_diag()
+                return self._send(200, json.dumps(out, ensure_ascii=False), "application/json; charset=utf-8")
             if path == "/api/links" and self._local_only():
                 d = load_shared_links()
                 return self._send(200, json.dumps({"v": d.get("v"), "links": d.get("links"), "t": d.get("t")}, ensure_ascii=False), "application/json; charset=utf-8")
@@ -1218,6 +1376,16 @@ def start_live_server(core, lock, cfg):
                 except Exception:
                     return self._send(400, "bad data", "text/plain")
                 return self._send(200, json.dumps(st, ensure_ascii=False), "application/json; charset=utf-8")
+            if self.path.split("?")[0] == "/api/repair" and self._local_only():
+                # 歯車の「修復」: 分かれたサーバー・キャラ・記録を1つにまとめ直す・自動起動の行き先を直す
+                try:
+                    with lock:
+                        out = repair_split(core)
+                        save_after_repair(core)
+                except Exception as e:
+                    print("[修復] 失敗:", repr(e))
+                    out = {"ok": False, "error": str(e)}
+                return self._send(200, json.dumps(out, ensure_ascii=False), "application/json; charset=utf-8")
             if self.path.split("?")[0] == "/api/quit" and self._local_only():
                 # 画面の「アプリを終了」(トレイの「終了」と同じ)
                 def _bye():
@@ -2373,6 +2541,14 @@ def main():
     ap.add_argument("--hidden", action="store_true")   # 窓を出さずにトレイだけ(Windows起動時の自動起動)   # 黒い画面なしでタスクトレイに常駐
     args = ap.parse_args()
     print("Fox_MD_Tracker v{} ({})".format(VERSION, EDITION))
+    if not (args.replay or args.once) and not single_instance():
+        # 記録を読む前に確かめる(前は記録を全部読んで、まとめ直し・保存までしてから確かめていた: 動いている方の記録を2つめが書きかえていた)
+        print("もう動いています。")
+        if not args.hidden:
+            show_running()
+        if not GUI:
+            time.sleep(3)
+        return
     cfg = load_config()
     global LOG_KEEP
     LOG_KEEP = bool(cfg.get("動作ログを長期保存", False))
@@ -2498,16 +2674,6 @@ def main():
         print("ウェブ送信:", {None: "未設定", True: "OK", False: "失敗"}[r])
         return
 
-    if not single_instance():
-        print("もう動いています。")
-        if not args.hidden:
-            try:
-                urllib.request.urlopen(local_url() + "__show", timeout=3).read()   # 動いている方の窓を前に出す
-            except Exception:
-                open_browser()
-        if not GUI:
-            time.sleep(3)
-        return
     if not gp.npcap_available():
         if GUI:
             import tray
@@ -2621,6 +2787,14 @@ def main():
         fail("通信の読み取りを始められませんでした。\nNpcap が入っているか確認してね (https://npcap.com/)\n\n{}".format(e))
         return
     print("[起動] v{} データの置き場所: {} / 作業フォルダ: {} / exe: {}".format(VERSION, DATA_HOME, os.getcwd(), sys.executable))     # 「ファイルがデスクトップに出る」などの調査用
+    try:
+        d = startup_diag()
+        st = d["startup"]
+        print("[起動] 自動起動: {} / 別の場所で動いている exe: {}".format(
+            ("なし" if not st["on"] else "この exe" if st["ok"] else "別の exe を指しています → " + (st["target"] or "読めません")),
+            ", ".join(d["others"]) or "なし"))
+    except Exception as e:
+        print("[起動] 起動のしかたを調べられませんでした:", e)
     print("通信を読んでいます。ROでログイン・マップ移動するとCTが記録されます。")
     local_only = upload(cfg, build_payload(core)) is None
     if local_only:
@@ -2803,6 +2977,42 @@ def main():
         run_loop(core, lock, cfg, stop)
     finally:
         save_all(core, lock)
+
+
+def show_running():
+    """2つめの起動: 動いている方の窓を前に出す。
+    Windows の起動直後(自動起動の方がまだ記録を読んでいて、画面のサーバーが開いていない)にショートカットから起動すると、
+    前は3秒で諦めてブラウザを開いていた(「起動するとブラウザが勝手に開く」)→ 20秒まで待ち、それでもだめならブラウザは開かずにお知らせだけ。
+    動いている方が別の場所の exe なら、そのことを知らせる(ショートカットが別のフォルダの exe を指している)。"""
+    others = []
+    try:
+        others = instance_check.other_exes() if getattr(sys, "frozen", False) else []
+    except Exception:
+        pass
+    shown = False
+    for _ in range(20):
+        try:
+            urllib.request.urlopen(local_url() + "__show", timeout=3).read()
+            shown = True
+            break
+        except Exception:
+            time.sleep(1)
+    print("[起動] もう動いている方の窓を{}".format("前に出しました" if shown else "出せませんでした"), "/ 別の場所で動いている exe:", others or "なし")
+    msg = ""
+    if others:
+        msg = ("別の場所の Fox_MD_Tracker がすでに動いています。\n\n動いている方: {}\nいま開いた方: {}\n\n"
+               "記録はそれぞれの exe のフォルダに別々に貯まります。使う方を1つに決めて、ショートカットをそちらに作り直してください"
+               "(画面の歯車 → 「修復」で、Windows 起動時の自動起動もそちらに合わせられます)。").format(others[0], sys.executable)
+    elif not shown:
+        msg = "Fox_MD_Tracker はもう動いています(起動の途中かもしれません)。\n少し待ってから、画面右下のアイコンから開いてください。"
+    if msg and GUI:
+        try:
+            import tray
+            tray.message(msg, kind="warn" if others else "info")
+        except Exception:
+            pass
+    elif msg:
+        print(msg)
 
 
 def open_browser():

@@ -656,6 +656,24 @@ class Ledger(object):
                 self._dirty = True
         return n
 
+    def rename_char(self, old, new):
+        """「名前」だけの古い明細を「名前@サーバー」へ(歯車の「修復」)。付けかえた行の数を返す。"""
+        with self.lock:
+            n = 0
+            for r in self.rows:
+                if r.get("c") == old:
+                    r["c"] = new
+                    n += 1
+            for d in (self.last, self.tpend, self._zt, self._wsto):
+                if old in d:
+                    v = d.pop(old)
+                    d.setdefault(new, v)
+                    n += 1
+            if n:
+                self.t = int(time.time())
+                self._dirty = True
+        return n
+
     def forget(self, key):
         """同じポートで接続し直された: 前の接続の、まとめ待ちの取引を書き出してから状態を捨てる(持ち物の番号は接続ごと)。"""
         with self.lock:

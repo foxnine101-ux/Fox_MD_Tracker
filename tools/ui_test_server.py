@@ -147,6 +147,15 @@ if os.environ.get("FOX_SEED_LOC"):      # 道のり(試験)タブの確認用: �
                     "moving": 21, "nojudge": 3, "unread": 6, "jumps": 4, "saved": 2, "t": int(time.time())}
     mt.SCREEN = _FakeScreen()
 print("chars:", len(core.chars), "sets:", len(mt.CHARS.sets), "保存先(一時):", T, flush=True)
+if a.data:      # サーバー(ワールド)と画面の設定も写しを読む(歯車の「修復」の確認用。本物のファイルは書かない)
+    import shutil
+    for _f in (mt.SERVERS_FILE, mt.VIEW_SETTINGS_FILE):
+        _sc = os.path.join(a.data, os.path.basename(_f))
+        if os.path.exists(_sc):
+            shutil.copy(_sc, _f)
+    mt.load_servers()
+core.qual = mt.SERVERS.qualify
+mt.SERVERS.on_merge = lambda old, new: mt.merge_server_records(core, old, new)
 mt.start_live_server(core, threading.Lock(), {})
 print("ready: http://127.0.0.1:%d/" % a.port, flush=True)
 try:
