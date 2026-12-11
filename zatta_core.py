@@ -10,7 +10,6 @@
 - 取ったものは 共有相場.json(この PC)に保存。画面の「直近の売価・中央値」で、自分で取った相場が無い・古いときに使う
 """
 import json
-import os
 import threading
 import time
 import urllib.error
@@ -18,6 +17,7 @@ import urllib.parse
 import urllib.request
 
 import netutil
+import store_guard
 
 URL = "https://zatta.foxnine101.workers.dev"
 EVERY = 15 * 60       # 確かめる間隔(秒)
@@ -46,22 +46,15 @@ class Shared(object):
         self.load()
 
     def load(self):
-        try:
-            with open(self.path, "r", encoding="utf-8") as f:
-                d = json.load(f)
-            if isinstance(d, dict) and isinstance(d.get("items"), dict):
-                self.d = {"t": str(d.get("t") or ""), "items": d["items"]}
-        except (OSError, ValueError):
-            pass
+        d, st = store_guard.read_json(self.path, log=self.log, validate=lambda x: isinstance(x, dict) and isinstance(x.get("items"), dict))
+        if st in ("ok", "restored"):
+            self.d = {"t": str(d.get("t") or ""), "items": d["items"]}
 
     def save(self):
-        tmp = self.path + ".tmp"
         with self._save_lock:
             with self.lock:
                 s = json.dumps(self.d, ensure_ascii=False, separators=(",", ":"))
-            with open(tmp, "w", encoding="utf-8") as f:
-                f.write(s)
-            os.replace(tmp, self.path)
+            store_guard.write_text(self.path, s)
 
     def _get(self, path, tok):
         req = urllib.request.Request(self.url + path, headers={"Authorization": "Bearer " + tok, "User-Agent": "Fox_MD_Tracker"})

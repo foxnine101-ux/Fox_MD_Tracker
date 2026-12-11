@@ -261,17 +261,13 @@ def load(path, seed_blob, data_key):
     """ランタンハント.json → {"sets": {"lantern": {items, t, src}, "more": {…}}, "manual": {マップ名: ID}}。
     利用者の一覧が無いときは、同梱の座標を初期値にする(「消す」を押したあとは出さない: noseed / noseed_more)。
     seed_blob() → 同梱の bin の中身(無ければ None)・data_key() → 鍵(無ければ "")。どちらも必要になったときだけ呼ぶ。"""
-    import json
+    import store_guard
     d = {"sets": {}, "manual": {}}
-    try:
-        with open(path, "r", encoding="utf-8") as f:
-            x = json.load(f)
-        if isinstance(x, dict):
-            d = x
-            d.setdefault("sets", {})
-            d.setdefault("manual", {})
-    except (OSError, ValueError):
-        pass
+    x, st = store_guard.read_json(path, validate=lambda v: isinstance(v, dict))      # 壊れていればバックアップから戻す・開けなければ書かない
+    if st in ("ok", "restored"):
+        d = x
+        d.setdefault("sets", {})
+        d.setdefault("manual", {})
     for sk, flag in SETS:
         if not (d["sets"].get(sk) or {}).get("items") and not d.get(flag):
             blob, key = seed_blob(), data_key()

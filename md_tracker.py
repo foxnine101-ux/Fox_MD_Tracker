@@ -15,6 +15,7 @@ import collections
 import json
 import os
 import re
+import shutil
 import struct
 import sys
 import threading
@@ -45,6 +46,7 @@ import md_core
 import muscle_core         # マッスルマーチ(24th)の20分サイクルと通知のタイミング
 import quest_names
 import server_core          # どのサーバー(ワールド)の通信か。記録しないサーバーを読み飛ばす
+import repair_core          # 歯車の「修復」: 全機能のデータを点検して直す
 import store_guard          # 記録が読めないとき空で作り直して上書きしない・衝突コピーを探す(OneDrive などの中で動かすとき)
 import instance_check       # 別の場所の exe が動いていないか・自動起動の行き先(歯車の「修復」・二重起動のとき)
 import ratorio_core         # ROラトリオHub(計算機)をフォークから取り込んで配る
@@ -55,7 +57,7 @@ try:
 except Exception:
     char_core = None
 
-VERSION = "2.58.117"
+VERSION = "2.58.118"
 try:
     from edition import DEV   # 開発版かどうか(ビルドで書きかわる)
 except Exception:
@@ -128,11 +130,11 @@ def set_log_keep(on):
     try:
         d = {}
         if os.path.exists(CONFIG_FILE):
-            with open(CONFIG_FILE, "r", encoding="utf-8-sig") as f:
-                d = json.load(f)
+            d, st = store_guard.read_json(CONFIG_FILE, validate=_is_dict)
+            if st not in ("ok", "restored"):
+                raise OSError("設定.json が読めないので、書きかえません")      # 読めないのに書くと、送信キーが消える
         d["動作ログを長期保存"] = LOG_KEEP
-        with open(CONFIG_FILE, "w", encoding="utf-8") as f:
-            json.dump(d, f, ensure_ascii=False, indent=2)
+        _write_json(CONFIG_FILE, d, indent=2)
     except Exception as e:
         print("[設定] 動作ログの長期保存の設定を書けませんでした:", e)
     print("[設定] 動作ログの長期保存: {}".format("オン(動作ログ保存フォルダに取っておく)" if LOG_KEEP else "オフ"))
@@ -166,14 +168,25 @@ RO_DIRS = [r"C:\Gravity\Ragnarok", r"C:\Program Files (x86)\Gravity\Ragnarok",
            r"C:\Program Files\Gravity\Ragnarok", r"D:\Gravity\Ragnarok"]
 
 
+def _is_dict(x):
+    return isinstance(x, dict)
+
+
+def _guarded(path, default, validate=None):
+    """JSON を、読めない理由ごとの対処つきで読む(store_guard)。読めたら中身・読めなければ default。
+    開けないとき(blocked)は、そのファイルを書かなくなる(元の中身を、読めなかった default で上書きしない)。"""
+    d, st = store_guard.read_json(path, validate=validate)
+    return d if st in ("ok", "restored") else default
+
+
 def load_config():
     cfg = dict(DEFAULT_CONFIG)
     if os.path.exists(CONFIG_FILE):
-        try:
-            with open(CONFIG_FILE, "r", encoding="utf-8-sig") as f:
-                cfg.update(json.load(f))
-        except Exception as e:
-            print("設定.json が読めませんでした:", e)
+        d, st = store_guard.read_json(CONFIG_FILE, validate=_is_dict)      # 壊れていれば、バックアップから戻す(送信キーなどを失わない)
+        if st in ("ok", "restored"):
+            cfg.update(d)
+        else:
+            print("設定.json が読めませんでした({})。元のファイルは消さず、初期の設定で動きます".format(st))
     else:
         # ギルドトラッカーの設定が近くにあれば、ウェブ以外(ROフォルダ等)はそっちを参考にする
         with open(CONFIG_FILE, "w", encoding="utf-8") as f:
@@ -287,6 +300,8 @@ def save_state(core):
     text = json.dumps(core.snapshot(), ensure_ascii=False)
     with open(tmp, "w", encoding="utf-8") as f:
         f.write(text)
+        f.flush()
+        os.fsync(f.fileno())          # 停電で、置きかえたファイルが空になっていないように
     _replace(tmp, STATE_FILE)
     save_accounts(core)
 
@@ -296,11 +311,12 @@ def load_servers():
     d, st = store_guard.read_json(SERVERS_FILE)      # 読めないまま空で始めると、同じワールドの IP の対応が消えて分裂する
     if st in ("ok", "restored"):
         SERVERS.restore(d)
-    try:
-        with open(VIEW_SETTINGS_FILE, "r", encoding="utf-8") as f:
-            SERVERS.set_ignore(json.load(f).get("ignoreServers"))
-    except (OSError, ValueError, AttributeError):
-        pass
+    SERVERS.set_ignore(_view_read().get("ignoreServers"))
+
+
+def _view_read():
+    """表示の設定.json を、読めない理由ごとの対処つきで読む(辞書。読めなければ {})。通信のたびの読み込み(_view_value)は速さのため、これを使わない"""
+    return _guarded(VIEW_SETTINGS_FILE, {}, _is_dict)
 
 
 _VIEW_CACHE = {"t": 0.0, "d": {}}
@@ -379,12 +395,8 @@ _CHAR_SETTING_LISTS = ("hiddenChars", "charOrder")                        # 表�
 
 def migrate_view_settings(fix):
     """表示の設定.json のキャラごとの設定を、付けかえた名前(fix(古い名前))へ移す。両方あれば新しい名前の方を残す(持ち物の無視はまとめる)。"""
-    try:
-        with open(VIEW_SETTINGS_FILE, "r", encoding="utf-8") as f:
-            v = json.load(f)
-    except (OSError, ValueError):
-        return 0
-    if not isinstance(v, dict):
+    v = _view_read()
+    if not v:
         return 0
     n = 0
     for k in _CHAR_SETTING_MAPS:
@@ -411,10 +423,7 @@ def migrate_view_settings(fix):
         v[k] = out
     if n:
         try:
-            tmp = VIEW_SETTINGS_FILE + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(v, f, ensure_ascii=False, indent=1)
-            os.replace(tmp, VIEW_SETTINGS_FILE)
+            _write_json(VIEW_SETTINGS_FILE, v, indent=1)
             _VIEW_CACHE["t"] = 0.0
         except OSError as e:
             print("[サーバー] 画面の設定を付けかえられませんでした(次の起動でやり直します):", e)
@@ -426,8 +435,7 @@ def clean_accounts(core):
     """保存してあるアカウントID の読み違いを片づける(画面で手で決めた・名前を付けたアカウントは残す)。"""
     keep = set()
     try:
-        with open(VIEW_SETTINGS_FILE, "r", encoding="utf-8") as f:
-            v = json.load(f)
+        v = _view_read()
         keep |= set(str(a) for a in (v.get("charAcc") or {}).values())
         keep |= set(str(a) for a in (v.get("accNames") or {}))
     except (OSError, ValueError, AttributeError):
@@ -705,6 +713,335 @@ def startup_diag():
             "storage": storage_diag()}
 
 
+# ---------------------------------------------------------------
+#  修復(歯車): トラッカーの全機能のデータを点検して直す(repair_core.py が中心。ここは「何を点検するか」の表)
+# ---------------------------------------------------------------
+BUNDLED_JSON = ["calc_data.json", "gear_info.json", "id2name.json", "item_link.json", "item_names_fix.json", "mob_ids.json", "mob_info.json",
+                "option_names.json", "packet_lengths.json", "skill_counter.json", "skill_hits.json", "skill_info.json", "skill_names.json",
+                "skill_tree.json", "ail_counter.json", "screen_loc.json", "ratorio_cdn/map.json"]
+PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+
+
+def _is_list(x):
+    return isinstance(x, list)
+
+
+def repair_specs(core, lock):
+    """修復が点検する機能の一覧: [repair_core.Feature, …]。メモリの中の記録(core など)は lock を取って触る。"""
+    RC = repair_core
+    S = RC.Spec
+
+    def locked(fn):
+        def run(*a):
+            with lock:
+                return fn(*a)
+        return run
+
+    def merge(base):
+        def go(d):
+            with lock:
+                _merge_copy(core, base, d)
+                core.changed = True
+        return go
+
+    def resave_accounts():
+        _ACC_LAST[0] = None
+        save_accounts(core)
+
+    fts = []
+    # --- 記録の本体(MD・キャラ・被ダメ・サーバー) ---
+    fts.append(RC.Feature("md", "MD・クエストの記録", [
+        S(STATE_FILE, label="md_state.json", validate=_is_dict, resave=locked(lambda: save_state(core)), merge_in=merge(os.path.basename(STATE_FILE))),
+        S(ACCOUNTS_FILE, label="accounts.json", validate=_is_list, resave=locked(resave_accounts), merge_in=merge(os.path.basename(ACCOUNTS_FILE)))]))
+    if CHARS is not None:
+        fts.append(RC.Feature("chars", "キャラ・装備の記録", [
+            S(CHAR_STATE_FILE, label="char_state.json", validate=_is_dict, resave=locked(save_chars), merge_in=merge(os.path.basename(CHAR_STATE_FILE)))]))
+    if DMG is not None:
+        fts.append(RC.Feature("dmg", "被ダメ・対策の記録", [
+            S(DMG_FILE, label="被ダメ記録.json", validate=_is_dict, resave=locked(save_dmg), merge_in=merge(os.path.basename(DMG_FILE))),
+            S(DMG_RAW_FILE, label="被ダメ_確認用データ.json", validate=_is_dict, regenerable=True, stateless=True)]))
+    fts.append(RC.Feature("servers", "サーバーの対応(同じワールドのまとめ)", [
+        S(SERVERS_FILE, label="サーバー.json", validate=_is_dict, resave=locked(save_servers), merge_in=merge(os.path.basename(SERVERS_FILE)))]))
+    # --- 家計簿・相場 ---
+    if LEDGER is not None:
+        fts.append(RC.Feature("ledger", "家計簿", [
+            S(LEDGER_FILE, label="家計簿.json", validate=lambda x: isinstance(x, dict) and isinstance(x.get("rows", []), list),
+              resave=LEDGER.resave, merge_in=LEDGER.merge_file)]))
+    if MARKET is not None:
+        def market_resave():
+            MARKET.dirty = True
+            MARKET.save()
+        fts.append(RC.Feature("market", "相場(露店の取引履歴)", [
+            S(MARKET_FILE, label="相場.json", validate=_is_dict, resave=market_resave, reload=MARKET.load),
+            S(MARKET.count_path, label="相場_取得回数.json", validate=_is_dict, regenerable=True, reload=MARKET.load)]))
+    if SHARED is not None:
+        fts.append(RC.Feature("shared", "共有相場(身内の相場)", [
+            S(SHARED_FILE, label="共有相場.json", validate=lambda x: isinstance(x, dict) and isinstance(x.get("items"), dict),
+              resave=SHARED.save, reload=SHARED.load, regenerable=True)]))
+    # --- MD マップ DB・道のり記録 ---
+    if MAPDB is not None:
+        fts.append(RC.Feature("mapdb", "MD のマップ DB(部屋・階の表・階ごとの被ダメ)", [
+            S(MAPDB_FILE, kind="sqlite", label="MDマップ.db", flush=lambda: MAPDB.flush(True), close=MAPDB.close_for_repair,
+              reopen=MAPDB.reopen, backup=MAPDB.backup)]))
+    fts.append(RC.Feature("loc", "道のり記録(試験)", [
+        S(LOC_DIR, kind="jsonl-dir", label="道のり記録\\*.jsonl", release=(LOC.release if LOC is not None else None))]))
+    # --- 回廊・公式・ランタン ---
+    if KAIROU is not None:
+        fts.append(RC.Feature("kairou", "回廊タブの参加予定", [
+            S(KAIROU_FILE, label="回廊の連携.json", validate=_is_dict, resave=KAIROU.save, reload=KAIROU.load)]))
+
+    def official_custom(fix):
+        out = []
+        d = os.path.join(DATA_HOME, "公式マップ")
+        bad = []
+        try:
+            for f in os.listdir(d):
+                if f.lower().endswith(".png"):
+                    p = os.path.join(d, f)
+                    try:
+                        with open(p, "rb") as fh:
+                            head = fh.read(8)
+                    except OSError:
+                        continue
+                    if head != PNG_MAGIC:
+                        bad.append(p)
+        except OSError:
+            pass
+        if not bad:
+            out.append((RC.OK, "公式マップの画像", "問題なし"))
+        elif not fix:
+            out.append((RC.TODO, "公式マップの画像", "壊れた画像が {} 枚あります。「読めなかった記録」へよけて、開くとき取り直します".format(len(bad))))
+        else:
+            n = 0
+            for p in bad:
+                try:
+                    store_guard.aside(p, os.path.join(DATA_HOME, store_guard.ASIDE_DIR, "公式マップ"))
+                    n += 1
+                except OSError:
+                    pass
+            out.append((RC.FIXED if n == len(bad) else RC.FAILED, "公式マップの画像",
+                        "壊れた画像 {} 枚をよけました(開くとき公式から取り直します)".format(n) if n == len(bad) else "壊れた画像 {} 枚のうち {} 枚しかよけられませんでした".format(len(bad), n)))
+        return out
+    if OFFICIAL is not None:
+        def official_resave():
+            OFFICIAL.changed = True
+            OFFICIAL.save()
+        fts.append(RC.Feature("official", "公式のモンスター情報・マップ画像", [
+            S(OFFICIAL_FILE, label="公式モンスター.json", validate=_is_dict, resave=official_resave, reload=OFFICIAL.load, regenerable=True)],
+            custom=official_custom))
+    fts.append(RC.Feature("lantern", "ランタンハント", [S(LANTERN_FILE, label="ランタンハント.json", validate=_is_dict, stateless=True)]))
+    # --- 計算機・名前の手直し ---
+    fts.append(RC.Feature("calc", "計算機・名前の手直し", [
+        S(SIM_CHARS_FILE, label="計算機のキャラ.json", validate=_is_dict, stateless=True),
+        S(SANDBAG_FILE, label="サンドバックマン記録.json", validate=_is_dict, stateless=True),
+        S(ITEM_FIX_FILE, label="アイテム名の手直し.json", validate=_is_dict, stateless=True),
+        S(SKILL_FIX_FILE, label="スキル名の手直し.json", validate=_is_dict, stateless=True),
+        S(SHARED_LINKS_FILE, label="共有の結びつけ.json", validate=lambda x: isinstance(x, dict) and isinstance(x.get("links"), dict), stateless=True, regenerable=True)]))
+    # --- 設定・利用キー・画面 ---
+    fts.append(RC.Feature("config", "設定(設定.json)", [S(CONFIG_FILE, label="設定.json", validate=_is_dict, stateless=True)]))
+    if LIC is not None:
+        fts.append(RC.Feature("license", "利用キー", [
+            S(LIC.path, label=os.path.basename(LIC.path), validate=_is_dict, resave=LIC._save, reload=LIC.load)]))
+    geo = os.path.join(DATA_HOME, "窓の位置.json")
+    fts.append(RC.Feature("view", "画面の設定・窓の位置", [
+        S(VIEW_SETTINGS_FILE, label="表示の設定.json", validate=_is_dict, stateless=True),
+        S(geo, label="窓の位置.json", validate=_is_dict, stateless=True, regenerable=True)]))
+
+    def ratorio_custom(fix):
+        r = RATORIO
+        try:
+            files = ((r.manifest or {}).get("files") or {})
+            missing = [p for p in files if not os.path.isfile(os.path.join(r.folder, *p.split("/")))]
+        except Exception as e:
+            return [(RC.FAILED, "計算機のファイル", "調べられませんでした: {!r}".format(e))]
+        if not r.manifest:
+            return [(RC.OK, "計算機のファイル", "まだ取り込んでいません(画面の「計算機」から取り込めます)")]
+        if not missing:
+            return [(RC.OK, "計算機のファイル", "問題なし({} 個がそろっています)".format(len(files)))]
+        if not fix:
+            return [(RC.TODO, "計算機のファイル", "{} 個のファイルが欠けています。取り直します(公式のフォークから・裏で)".format(len(missing)))]
+        try:
+            r.update()
+            return [(RC.FIXED, "計算機のファイル", "{} 個のファイルが欠けていたので、取り直しを始めました(裏で数分かかります)".format(len(missing)))]
+        except Exception as e:
+            return [(RC.FAILED, "計算機のファイル", "{} 個が欠けていますが、取り直しを始められませんでした: {!r}".format(len(missing), e))]
+    mf = os.path.join(RATORIO.folder, ratorio_core.MANIFEST) if RATORIO is not None else ""
+    if RATORIO is not None:
+        fts.append(RC.Feature("ratorio", "計算機(ROラトリオHub)の本体", [
+            S(mf, label=ratorio_core.MANIFEST, validate=_is_dict, regenerable=True,
+              reload=lambda: setattr(RATORIO, "manifest", RATORIO._load_manifest()))], custom=ratorio_custom))
+
+    def misc_custom(fix):
+        out = []
+        p = os.path.join(DATA_HOME, "アップデート確認の番号.txt")
+        if os.path.exists(p):
+            try:
+                with open(p, "r", encoding="utf-8") as f:
+                    v = f.read().strip().lower()
+                good = bool(re.fullmatch(r"[0-9a-f]{32}", v))
+            except OSError as e:
+                return [(RC.FAILED, "アップデート確認の番号.txt", "読めません: {}".format(e))]
+            if good:
+                out.append((RC.OK, "アップデート確認の番号.txt", "問題なし"))
+            elif not fix:
+                out.append((RC.TODO, "アップデート確認の番号.txt", "形が違います。作り直します"))
+            else:
+                try:
+                    store_guard.aside(p)
+                    out.append((RC.FIXED, "アップデート確認の番号.txt", "形が違ったのでよけました(次のアップデート確認で作り直します)"))
+                except OSError as e:
+                    out.append((RC.FAILED, "アップデート確認の番号.txt", "よけられません: {}".format(e)))
+        return out
+    fts.append(RC.Feature("misc", "クエスト名の控え・アップデートの番号", [
+        S(NAMES_CACHE, label="quest_names_cache.json", validate=_is_dict, stateless=True, regenerable=True)], custom=misc_custom))
+    fts.append(RC.Feature("bundled", "同梱データ(exe の中の表・画面)", custom=bundled_custom))
+    fts.append(RC.Feature("place", "記録の置き場所(書き込み・空き容量・OneDrive)", custom=place_custom))
+    return fts
+
+
+def bundled_custom(fix):
+    """exe(またはソース)に同梱のデータ・画面が読めるか。壊れていれば、直せない(アップデートか入れ直しで直る)"""
+    RC = repair_core
+    bad, missing, n = [], [], 0
+    for name in BUNDLED_JSON:
+        p = resource(name)
+        if not p:
+            missing.append(name)
+            continue
+        try:
+            with open(p, "rb") as f:
+                json.loads(f.read().decode("utf-8-sig"))
+            n += 1
+        except (OSError, ValueError) as e:
+            bad.append("{}({})".format(name, type(e).__name__))
+    app = resource("app.html")
+    if not app:
+        missing.append("app.html")
+    else:
+        try:
+            with open(app, "r", encoding="utf-8") as f:
+                html = f.read()
+            for src in re.findall(r'<script src="(web/[A-Za-z0-9_]+\.js)"', html):
+                p = resource(src)
+                if not p or os.path.getsize(p) == 0:
+                    missing.append(src)
+                else:
+                    n += 1
+        except OSError as e:
+            bad.append("app.html({})".format(type(e).__name__))
+    if not bad and not missing:
+        return [(RC.OK, "同梱ファイル", "問題なし({} 個を確認)".format(n))]
+    why = []
+    if bad:
+        why.append("壊れている: " + "、".join(bad))
+    if missing:
+        why.append("見つからない: " + "、".join(missing))
+    return [(RC.FAILED, "同梱ファイル", "; ".join(why) + "。exe の中身なので、ここでは直せません。アップデート(または exe の入れ直し)で直ります")]
+
+
+def place_custom(fix):
+    """記録を置いているフォルダ: 書けるか・空き容量・OneDrive の中か・クラウドのみのファイル"""
+    RC = repair_core
+    out = []
+    probe = os.path.join(DATA_HOME, "_書き込み確認_{}.tmp".format(os.getpid()))
+    try:
+        with open(probe, "w", encoding="utf-8") as f:
+            f.write("ok")
+        os.remove(probe)
+        out.append((RC.OK, "書き込み", "問題なし"))
+    except OSError as e:
+        out.append((RC.FAILED, "書き込み", "記録のフォルダ({})に書けません({})。フォルダの権限・読み取り専用・ウイルス対策の制限を確かめてください。書けないと記録が保存されません".format(DATA_HOME, e)))
+    try:
+        free = shutil.disk_usage(DATA_HOME).free
+        if free < 100 * 1024 * 1024:
+            out.append((RC.FAILED, "空き容量", "あと {} MB しかありません。保存に失敗することがあります。ディスクを空けてください".format(free // 1048576)))
+        else:
+            out.append((RC.OK, "空き容量", "問題なし(あと {:.1f} GB)".format(free / 1073741824)))
+    except OSError:
+        pass
+    sd = storage_diag()
+    if sd["onedrive"]:
+        out.append((RC.FAILED, "OneDrive", "記録が OneDrive の中にあります。同期とぶつかると記録が読めなかったり、写しができて分かれたりします。"
+                    "ツールを終了してから、フォルダごと OneDrive の外(例: C:\\Fox_MD_Tracker)へ移し、ショートカットを作り直してください(自動では移せません)"))
+    else:
+        out.append((RC.OK, "OneDrive", "外(正常)"))
+    files = [p for p in record_files() + [LEDGER_FILE, MARKET_FILE, KAIROU_FILE, SHARED_FILE, CONFIG_FILE, VIEW_SETTINGS_FILE] if os.path.exists(p)]
+    cloud = [p for p in files if store_guard.is_cloud_only(p)]
+    if not cloud:
+        out.append((RC.OK, "クラウドのみのファイル", "なし"))
+    elif not fix:
+        out.append((RC.TODO, "クラウドのみのファイル", "{} 個が OneDrive のクラウドにだけあります(「常にこのデバイスに保持」にします)".format(len(cloud))))
+    else:
+        store_guard.pin_local([DATA_HOME] + cloud)
+        left = [os.path.basename(p) for p in cloud if store_guard.is_cloud_only(p)]
+        out.append((RC.FIXED, "クラウドのみのファイル", "「常にこのデバイスに保持」にしました") if not left else
+                   (RC.FAILED, "クラウドのみのファイル", "{} は、まだクラウドのみです。OneDrive を起動し、ネットにつないでください".format("、".join(left))))
+    if sd["copies"]:
+        out.append((RC.OK, "同期の写し(衝突コピー)", "{} 個あります(記録の本体の分は修復でまとめます。ほかの機能の写しは自動ではまとめず、そのまま残しています)".format(len(sd["copies"]))))
+    return out
+
+
+def repair_all(core, lock, fix=True):
+    """歯車の「修復」: 全機能を点検・修復する。戻り値は 機能ごとの結果(repair_core.run)+ 分裂まとめ・自動起動の結果(下の特別な2つ)。
+    fix=False は下見(何も書きかえない)。呼ぶ側は lock を持たないこと(中で必要なときだけ取る)。"""
+    RC = repair_core
+    res = RC.run(repair_specs(core, lock), fix)
+    return res
+
+
+def split_features(split, preview=False):
+    """repair_split の結果(preview=True のときは GET の下見の形)から、画面に出す2つの機能の結果を作る:
+    「キャラ・サーバーの分裂」と「Windows 起動時の自動起動」"""
+    RC = repair_core
+    items = []
+    if preview:
+        m, s = split.get("merged") or [], split.get("skipped") or []
+        items.append(RC._item("名前だけの古い記録", RC.TODO if m else RC.OK, "{} 人を「名前@サーバー」へまとめます".format(len(m)) if m else "まとめるものはありません"))
+        if s:
+            items.append(RC._item("別のキャラとして残すもの", RC.OK, "{} 人(GID が違うなど、別のキャラなので残します)".format(len(s))))
+        copies = (split.get("diag") or {}).get("storage", {}).get("copies") or []
+        items.append(RC._item("記録の写し(衝突コピーなど)", RC.TODO if copies else RC.OK, "{} 個をまとめます".format(len(copies)) if copies else "なし"))
+    else:
+        recs = split.get("records") or 0
+        merged = split.get("merged") or []
+        sb, sa = split.get("servers_before") or 0, split.get("servers_after") or 0
+        items.append(RC._item("サーバー(同じワールドの IP)", RC.FIXED if sa < sb else RC.OK,
+                              "サーバー {} → {} 個にまとめました".format(sb, sa) if sa < sb else "分かれているものはありません"))
+        items.append(RC._item("別の IP に分かれていた記録", RC.FIXED if recs else RC.OK, "{} 件を付けかえました".format(recs) if recs else "なし"))
+        items.append(RC._item("名前だけの古い記録", RC.FIXED if merged else RC.OK, "{} 人を「名前@サーバー」へまとめました".format(len(merged)) if merged else "まとめるものはありません"))
+        if split.get("skipped"):
+            items.append(RC._item("別のキャラとして残したもの", RC.OK, "{} 人(別のキャラなので残しました)".format(len(split["skipped"]))))
+        for c in split.get("copies") or []:
+            if c.get("error"):
+                items.append(RC._item("記録の写し " + c["file"], RC.FAILED, "まとめられませんでした: " + c["error"]))
+            else:
+                items.append(RC._item("記録の写し " + c["file"], RC.FIXED, "まとめました(キャラ {} 人。写しは「まとめ済みの写し」へ移しました)".format(c.get("chars"))))
+    feats = [RC.summarize("split", "キャラ・サーバーの分裂(まとめ直し)", items)]
+    diag = split.get("diag") or {}
+    st = diag.get("startup") or {}
+    others = diag.get("others") or []
+    sitems = []
+    if not diag.get("frozen"):
+        sitems.append(RC._item("自動起動", RC.OK, "開発版(ソースから動かしているため調べません)"))
+    elif not st.get("on"):
+        sitems.append(RC._item("自動起動", RC.OK, "なし(Windows 起動時には起動しません)"))
+    elif split.get("fixed_startup"):
+        sitems.append(RC._item("自動起動", RC.FIXED, "別の exe を指していたので、この exe に直しました"))
+    elif st.get("ok"):
+        sitems.append(RC._item("自動起動", RC.OK, "この exe を指しています(正常)"))
+    elif preview:
+        sitems.append(RC._item("自動起動", RC.TODO, "別の exe を指しています({})。この exe に直します".format(st.get("target") or "読めません")))
+    else:
+        sitems.append(RC._item("自動起動", RC.FAILED, "別の exe を指していて、直せませんでした({})".format(st.get("target") or "読めません")))
+    if others:
+        sitems.append(RC._item("別の場所で動いている exe", RC.FAILED,
+                               "{}。記録がそれぞれの場所に別々に貯まります。使わない方を右下のアイコンから終了し、ショートカットを作り直してください(自動では止めません)".format("、".join(others))))
+    feats.append(RC.summarize("startup", "Windows 起動時の自動起動・二重起動", sitems))
+    return feats
+
+
+
+
 def repair_split(core, fix_startup=True):
     """歯車の「修復」: 分かれたサーバー・キャラ・記録を1つにまとめ直す(何度押しても同じ。まとめるものが無ければ何もしない)。
     ① 同じワールドの IP をまとめ直す(ワールド名が同じ・マップサーバーの IP だった = 起動時と同じ PR #24 の処理)→ 記録を付けかえ
@@ -782,7 +1119,7 @@ ACCOUNTS_FILE = os.path.join(DATA_HOME, "accounts.json")
 
 def load_accounts(core):
     """自分のアカウントID(起動し直しても、すぐ自分のキャラを見分けられるように)。"""
-    d, st = store_guard.read_json(ACCOUNTS_FILE)
+    d, st = store_guard.read_json(ACCOUNTS_FILE, validate=_is_list)
     try:
         if st in ("ok", "restored"):
             core.account_aids |= set(int(x) for x in d)
@@ -798,9 +1135,8 @@ def save_accounts(core):
     if text == _ACC_LAST[0] or store_guard.blocked(ACCOUNTS_FILE):            # 変わっていなければ書かない(Google Drive の同期を増やさない)
         return
     try:
-        with open(ACCOUNTS_FILE, "w", encoding="utf-8") as f:
-            f.write(text)
-        _ACC_LAST[0] = text
+        if store_guard.write_text(ACCOUNTS_FILE, text):      # .tmp に書いて置きかえる(途中で止まっても、半端なファイルを残さない)
+            _ACC_LAST[0] = text
     except Exception:
         pass
 
@@ -1106,11 +1442,7 @@ def start_live_server(core, lock, cfg):
             return self._send(403, "forbidden (host)", "text/plain")
 
         def _settings(self):
-            try:
-                with open(VIEW_SETTINGS_FILE, "r", encoding="utf-8") as f:
-                    return json.load(f)
-            except (OSError, ValueError):
-                return {}
+            return _view_read()      # 壊れていればバックアップから戻して読む(空を画面に渡して、画面が空で上書きしないように)
 
         def do_GET(self):
             if not self._host_ok():
@@ -1129,6 +1461,13 @@ def start_live_server(core, lock, cfg):
                     out = {"servers": len(SERVERS.known), "aliases": len(SERVERS.alias), "worlds": dict(SERVERS.names),
                            "merged": [[o, n] for o, n in plan], "skipped": [[p, w] for p, w in skip]}
                 out["diag"] = startup_diag()
+                try:      # 全機能の点検(何も書きかえない)
+                    res = repair_all(core, lock, fix=False)
+                    feats = split_features(out, preview=True) + res["features"]
+                    out["features"], out["summary"] = feats, repair_core.tally(feats)
+                except Exception as e:
+                    print("[修復] 下見に失敗:", repr(e))
+                    out["features_error"] = str(e)
                 return self._send(200, json.dumps(out, ensure_ascii=False), "application/json; charset=utf-8")
             if path == "/api/links" and self._local_only():
                 d = load_shared_links()
@@ -1554,9 +1893,17 @@ def start_live_server(core, lock, cfg):
             if self.path.split("?")[0] == "/api/repair" and self._local_only():
                 # 歯車の「修復」: 分かれたサーバー・キャラ・記録を1つにまとめ直す・自動起動の行き先を直す
                 try:
+                    res = repair_all(core, lock, fix=True)      # ① 全機能のファイルを点検・修復(壊れたものは先によける。そのあと保存で上書きしない)
                     with lock:
-                        out = repair_split(core)
+                        out = repair_split(core)             # ② 分裂のまとめ・衝突コピー・自動起動
                         save_after_repair(core)
+                    feats = split_features(out) + res["features"]
+                    out["features"], out["summary"] = feats, repair_core.tally(feats)
+                    print("[修復] 全機能の点検: 問題なし {ok}・直した {fixed}・直せない {failed}".format(**out["summary"]))
+                    for f in feats:
+                        for it in f["items"]:
+                            if it["status"] in ("fixed", "failed"):
+                                print("[修復]   {} / {}: {} {}".format(f["label"], it["name"], "直した" if it["status"] == "fixed" else "直せない", it["text"]))
                 except Exception as e:
                     print("[修復] 失敗:", repr(e))
                     out = {"ok": False, "error": str(e)}
@@ -1793,10 +2140,7 @@ def start_live_server(core, lock, cfg):
                 s = json.loads(self.rfile.read(min(n, 300000)).decode("utf-8"))
                 if not isinstance(s, dict):
                     raise ValueError
-                tmp = VIEW_SETTINGS_FILE + ".tmp"
-                with open(tmp, "w", encoding="utf-8") as f:
-                    json.dump(s, f, ensure_ascii=False, indent=1)
-                os.replace(tmp, VIEW_SETTINGS_FILE)
+                _write_json(VIEW_SETTINGS_FILE, s, indent=1)      # 起動で読めなかったときは書かない(_replace)
                 with lock:
                     SERVERS.set_ignore(s.get("ignoreServers"))
             except Exception:
@@ -2180,6 +2524,8 @@ def _write_json(path, obj, indent=None):
     text = json.dumps(obj, ensure_ascii=False, indent=indent)      # 先に文字にしてから1回で書く(json.dump は細かく何千回も書くので遅い)
     with open(tmp, "w", encoding="utf-8") as f:
         f.write(text)
+        f.flush()
+        os.fsync(f.fileno())
     _replace(tmp, path)
 
 
@@ -2337,18 +2683,13 @@ def prune_equip_history():
     if CHARS is None or DMG is None:                     # 被ダメの記録が読めていないときは、参照が分からないので片づけない
         return
     try:
-        if os.path.exists(SIM_CHARS_FILE):
-            with open(SIM_CHARS_FILE, "r", encoding="utf-8") as f:     # あるのに読めないときは例外 → 片づけない
-                sim = json.load(f)
-        else:
-            sim = {}
+        sim = load_sim_chars_strict()                        # あるのに読めないときは例外 → 片づけない
         n_old = DMG.drop_legacy_sets()                   # 全部そろっていない古い形の記録は、先に消す(参照が無くなった履歴も、このあと片づく)
         if n_old:
             print("[被ダメ] 全部そろっていない古い装備の記録を {} 件消しました".format(n_old))
         blob = json.dumps(DMG.snapshot(), ensure_ascii=False) + json.dumps(sim, ensure_ascii=False)
-        if os.path.exists(SANDBAG_FILE):
-            with open(SANDBAG_FILE, "r", encoding="utf-8") as f:     # あるのに読めないときは例外 → 片づけない(サンドバックが使っている装備を消さないため)
-                json.load(f)
+        if os.path.exists(SANDBAG_FILE) and store_guard.read_json(SANDBAG_FILE, validate=_is_dict)[1] not in ("ok", "restored"):
+            raise OSError("サンドバックマン記録が読めない")      # 読めないときは片づけない(サンドバックが使っている装備を消さないため)
         blob += json.dumps(load_sandbag(), ensure_ascii=False)
         if CHARS.prune_sets(blob):
             save_chars()
@@ -2360,18 +2701,15 @@ def load_skill_fix():
     """スキル名の手直し.json → (名前, 種類・属性)。中身は {"番号": "名前"} か {"番号": {"name", "ele", "kind"}}"""
     names, attrs = {}, {}
     try:
-        with open(SKILL_FIX_FILE, "r", encoding="utf-8") as f:
-            for k, v in json.load(f).items():
-                if isinstance(v, dict):
-                    if str(v.get("name") or "").strip():
-                        names[int(k)] = str(v["name"])
-                    a = {x: v[x] for x in ("ele", "kind") if v.get(x)}
-                    if a:
-                        attrs[int(k)] = a
-                elif str(v).strip():
-                    names[int(k)] = str(v)
-    except FileNotFoundError:
-        pass
+        for k, v in _guarded(SKILL_FIX_FILE, {}, _is_dict).items():
+            if isinstance(v, dict):
+                if str(v.get("name") or "").strip():
+                    names[int(k)] = str(v["name"])
+                a = {x: v[x] for x in ("ele", "kind") if v.get(x)}
+                if a:
+                    attrs[int(k)] = a
+            elif str(v).strip():
+                names[int(k)] = str(v)
     except Exception as e:
         print("[被ダメ] スキル名の手直しが読めませんでした:", e)
     return names, attrs
@@ -2405,13 +2743,9 @@ def _lantern_fetch_text(u):
 
 def load_sandbag():
     """サンドバックマン記録.json → [記録, …](新しい順)"""
-    try:
-        with open(SANDBAG_FILE, "r", encoding="utf-8") as f:
-            d = json.load(f)
-        r = d.get("records") if isinstance(d, dict) else None
-        return r if isinstance(r, list) else []
-    except (OSError, ValueError):
-        return []
+    d = _guarded(SANDBAG_FILE, None, lambda x: isinstance(x, dict))
+    r = d.get("records") if d else None
+    return r if isinstance(r, list) else []
 
 
 _SHARED_LOCK = threading.Lock()
@@ -2419,13 +2753,9 @@ _SHARED_LOCK = threading.Lock()
 
 def load_shared_links():
     """共有の結びつけ.json → {v, links, t}"""
-    try:
-        with open(SHARED_LINKS_FILE, "r", encoding="utf-8") as f:
-            d = json.load(f)
-        if isinstance(d, dict) and isinstance(d.get("links"), dict):
-            return d
-    except (OSError, ValueError):
-        pass
+    d = _guarded(SHARED_LINKS_FILE, None, lambda x: isinstance(x, dict) and isinstance(x.get("links"), dict))
+    if d:
+        return d
     return {"v": -1, "links": {}, "t": 0}
 
 
@@ -2476,32 +2806,25 @@ def load_sim_chars_strict():
     """計算機のキャラ.json。あるのに読めない(OneDrive の一瞬のロックなど)ときは「空」と答えず例外にする(空と勘違いして、ほかの分を消さないように)"""
     if not os.path.exists(SIM_CHARS_FILE):
         return {}
-    with open(SIM_CHARS_FILE, "r", encoding="utf-8") as f:
-        d = json.load(f)
-    if not isinstance(d, dict):
-        raise ValueError("計算機のキャラの形が違います")
-    return d
+    d, st = store_guard.read_json(SIM_CHARS_FILE, validate=_is_dict)      # 壊れていればバックアップから戻す
+    if st == "blocked":
+        raise OSError("計算機のキャラ.json が開けません(OneDrive の同期などが終わってから、もう一度)")
+    if st == "aside":
+        raise ValueError("計算機のキャラ.json が壊れていて、戻せるバックアップもありません(壊れたものは「読めなかった記録」にあります)")
+    return d if d is not None else {}
 
 
 def load_sim_chars():
     """計算機のキャラ.json → {ID: {name, model, updated}}"""
-    try:
-        with open(SIM_CHARS_FILE, "r", encoding="utf-8") as f:
-            d = json.load(f)
-        return d if isinstance(d, dict) else {}
-    except (OSError, ValueError):
-        return {}
+    return _guarded(SIM_CHARS_FILE, {}, _is_dict)
 
 
 def load_item_fix():
     """アイテム名の手直し.json → {"番号": "名前"}"""
     try:
-        with open(ITEM_FIX_FILE, "r", encoding="utf-8") as f:
-            # 仮の名前("Item #…"・番号と同じ名前)は空値と同じに飛ばす(判定は char_core.is_placeholder_name)
-            return {str(k): str(v) for k, v in json.load(f).items() if str(k).isdigit() and str(v).strip()
-                    and not (char_core is not None and char_core.is_placeholder_name(v, k))}
-    except FileNotFoundError:
-        return {}
+        # 仮の名前("Item #…"・番号と同じ名前)は空値と同じに飛ばす(判定は char_core.is_placeholder_name)
+        return {str(k): str(v) for k, v in _guarded(ITEM_FIX_FILE, {}, _is_dict).items() if str(k).isdigit() and str(v).strip()
+                and not (char_core is not None and char_core.is_placeholder_name(v, k))}
     except Exception as e:
         print("[キャラ] アイテム名の手直しが読めませんでした:", e)
         return {}
@@ -2901,8 +3224,6 @@ def main():
         PROBE = None
     global LEDGER
     try:
-        if store_guard.read_json(LEDGER_FILE)[1] in ("aside", "blocked"):      # 読めなければ、よけてから(上書きで消さない)
-            print("[家計簿] 読めなかったので新しく始めます")
         LEDGER = ledger_core.Ledger(LEDGER_FILE, chars=CHARS, md=core, log=print)
         LEDGER.blocked = lambda: store_guard.blocked(LEDGER_FILE)
     except Exception as e:
@@ -3257,8 +3578,17 @@ def run_loop(core, lock, cfg, stop):
     last_state_save = last_chars_save = -1e9      # time.monotonic() で数える(PC の時計が戻っても保存が止まらない)
     last_link = 0
     last_prune = time.time() - 86400 + 180      # 起動の3分後に1回、そのあとは1日おき(起動の途中・複数起動のときに書かないように)
+    last_backup = time.time() - 3600 + 600      # 起動の10分後に1回、そのあとは1時間おきに「バックアップの時期か」を見る(実際の間隔は12時間)
     while not stop.wait(1):
         try:
+            if time.time() - last_backup > 3600:
+                last_backup = time.time()
+                try:      # 動かしている間も、全機能のファイルのバックアップを12時間ごとに取る(起動のときだけにしない)。読めて形も正しいものだけ
+                    n = repair_core.backup_all([sp for ft in repair_specs(core, lock) for sp in ft.specs])
+                    if n:
+                        print("[バックアップ] {} 個のファイルを「{}」に写しました".format(n, store_guard.BACKUP_DIR))
+                except Exception as e:
+                    print("[バックアップ] 取れませんでした:", e)
             if time.time() - last_prune > 86400:
                 last_prune = time.time()
                 with lock:

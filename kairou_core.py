@@ -8,7 +8,6 @@
 - 受け取ったものは同じファイルに覚えて、つながらないときは前回の分を出す
 """
 import json
-import os
 import threading
 import time
 import urllib.error
@@ -16,6 +15,7 @@ import urllib.parse
 import urllib.request
 
 import netutil
+import store_guard
 
 TIMEOUT = 10
 STALE = 5 * 60          # 開いたときに取り直す目安(秒)
@@ -42,22 +42,19 @@ class Kairou(object):
         self.load()
 
     def load(self):
-        try:
-            with open(self.path, "r", encoding="utf-8") as f:
-                d = json.load(f)
-            if isinstance(d, dict):
+        """読めないとき(開けない・壊れている)は、store_guard が対処する(戻す・書かない)。合言葉の入った記録を空で上書きしない"""
+        d, st = store_guard.read_json(self.path, log=self.log, validate=lambda x: isinstance(x, dict))
+        if st in ("ok", "restored"):
+            try:
                 for k in ("url", "token", "guild", "err"):
                     self.d[k] = str(d.get(k) or "")
                 self.d["t"] = int(d.get("t") or 0)
                 self.d["data"] = d.get("data") if isinstance(d.get("data"), dict) else None
-        except (OSError, ValueError, TypeError):
-            pass
+            except (ValueError, TypeError):
+                pass
 
     def save(self):
-        tmp = self.path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(self.d, f, ensure_ascii=False)
-        os.replace(tmp, self.path)
+        store_guard.write_text(self.path, json.dumps(self.d, ensure_ascii=False))
 
     def ready(self):
         return bool(self.d["url"] and self.d["token"] and self.d["guild"])

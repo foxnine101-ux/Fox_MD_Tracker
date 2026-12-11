@@ -17,6 +17,7 @@ import threading
 import time
 
 import md_pack
+import store_guard
 
 MD_WAIT = 20          # MD の名前(02CD)を待つ秒数。届かなければ最初のマップ名で表を分ける
 FLUSH_SEC = 10
@@ -157,6 +158,21 @@ class MapDB(object):
         self.q_hits, self.q_ails, self.q_runs = [], [], []
         self.t_flush = time.time()
         self.ok = True
+        self.db = None
+        ok, why = store_guard.sqlite_check(path)       # 開く前に整合性チェック。壊れていれば、バックアップから戻す(壊れたものは上書きせずよける)
+        if not ok:
+            self.log("[マップDB] DB が壊れています({})。バックアップから戻します".format(why[:80]))
+            r = store_guard.sqlite_recover(path, log=self.log)
+            if r[0] == "blocked":
+                self.ok = False
+                self.log("[マップDB] 壊れた DB を直せないので、この起動では使いません: {}".format(r[1]))
+                return
+        self._open()
+        if self.ok:
+            store_guard.sqlite_backup(path, conn=self.db)      # 動いたままのバックアップ(12時間に1回・整合性が取れているときだけ)
+
+    def _open(self):
+        path = self.path
         try:
             self.db = sqlite3.connect(path, check_same_thread=False, timeout=5)
             self.db.executescript(SCHEMA)
@@ -164,13 +180,52 @@ class MapDB(object):
             self.db.commit()
         except sqlite3.Error as e:
             self.ok = False
+            try:
+                if self.db is not None:
+                    self.db.close()
+            except sqlite3.Error:
+                pass
             self.db = None
             self.log("[マップDB] 開けませんでした: {}".format(e))
             return
+        self.ok = True
         try:
             self._migrate()
         except sqlite3.Error as e:
             self.log("[マップDB] 前の版の表を引き継げませんでした: {}".format(e))
+
+    # ---------- 修復(歯車)用 ----------
+    def close_for_repair(self):
+        """壊れた DB を差しかえるために、書き途中の分を書いて接続を閉じる(書けなくても閉じる)"""
+        with self.lock:
+            try:
+                self.flush(True)
+            except Exception:
+                pass
+            try:
+                if self.db is not None:
+                    self.db.close()
+            except sqlite3.Error:
+                pass
+            self.db = None
+
+    def reopen(self):
+        """差しかえたあとに開き直す。前の DB から読んだ表のキャッシュ・書き途中の分は捨てる(新しい DB の中身と食い違わないように)"""
+        with self.lock:
+            self.packs, self.dirty, self.labels = {}, set(), {}
+            self.q_hits, self.q_ails, self.q_runs = [], [], []
+            self._open()
+
+    def backup(self):
+        """動いたままのバックアップ(store_guard.sqlite_backup)。写したら True"""
+        with self.lock:
+            if self.db is None:
+                return False
+            try:
+                self.flush(True)
+            except Exception:
+                pass
+            return store_guard.sqlite_backup(self.path, conn=self.db)
 
     def _migrate(self):
         """前の版(v2.58.112)の表を今の形にする(開くたびに呼ぶ。済んでいれば何もしない)。

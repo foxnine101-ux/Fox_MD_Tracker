@@ -6,11 +6,12 @@
 「何で動いたか」(露店で売れた・買取露店・メールなど)は、前後に届いた通信からの見立て(未確認。動作ログに中身を残して確かめる)。
 """
 import json
-import os
 import struct
 import threading
 import time
 from collections import deque
+
+import store_guard
 
 WIN = 1.2            # ゼニーの変化と品物の変化を、同じ取引とみなす前後の秒数
 KEEP_ROWS = 30000    # 明細の上限(古いものから捨てる)
@@ -91,19 +92,49 @@ class Ledger(object):
 
     # ---------- 保存 ----------
     def load(self):
-        try:
-            with open(self.path, encoding="utf-8-sig") as f:
-                d = json.load(f)
+        """読めない理由ごとの対処は store_guard(壊れていればバックアップから戻す・開けなければ書かない)。
+        読めなかったときに空で始めて、次の保存で元の家計簿を上書きしない"""
+        d, st = store_guard.read_json(self.path, log=self.log, validate=lambda x: isinstance(x, dict) and isinstance(x.get("rows", []), list))
+        if st in ("ok", "restored"):
             self.rows = d.get("rows") or []
             self.last = d.get("last") or {}
             self.t = d.get("t") or 0
             self.bsl = d.get("bsl") or []
             self.tpend = d.get("tp") or {}
-        except (OSError, ValueError) as e:
-            if os.path.exists(self.path):          # あるのに読めない → この起動の間は書かない(空で上書きしない)
-                self._load_failed = True
-                self.log("[家計簿] 家計簿.json が読めないので、この起動の間は保存しません: {!r}".format(e))
+        elif st == "blocked":                      # 開けない → この起動の間は書かない(空で上書きしない)
+            self._load_failed = True
+            self.log("[家計簿] 家計簿.json が読めないので、この起動の間は保存しません")
+        elif st == "aside":
+            self.log("[家計簿] 家計簿.json が壊れていて戻せなかったので、新しく始めます(壊れたものは「読めなかった記録」にあります)")
         self._backfill()
+
+    def merge_file(self, d):
+        """起動のとき開けなかった(blocked)家計簿が読めるようになった: 中身をいまのメモリへ足して(同じ明細は足さない)、書き込みを再開できる形にする"""
+        with self.lock:
+            have = set(json.dumps(r, sort_keys=True, ensure_ascii=False) for r in self.rows)
+            for r in d.get("rows") or []:
+                k = json.dumps(r, sort_keys=True, ensure_ascii=False)
+                if k not in have:
+                    have.add(k)
+                    self.rows.append(r)
+            self.rows.sort(key=lambda r: r.get("t") or 0)
+            for k, v in (d.get("last") or {}).items():
+                self.last.setdefault(k, v)
+            for k, v in (d.get("tp") or {}).items():
+                self.tpend.setdefault(k, v)
+            seen = set(json.dumps(x, sort_keys=True, ensure_ascii=False) for x in self.bsl)
+            for x in d.get("bsl") or []:
+                if json.dumps(x, sort_keys=True, ensure_ascii=False) not in seen:
+                    self.bsl.append(x)
+            self.t = max(self.t or 0, d.get("t") or 0)
+            self._load_failed = False
+            self._dirty = True
+
+    def resave(self):
+        """修復: いまのメモリの中身で書き直す(変わっていなくても)"""
+        with self.lock:
+            self._dirty = True
+        self.save(force=True)
 
     def save(self, force=False):
         with self.lock:
@@ -115,11 +146,8 @@ class Ledger(object):
             data = json.dumps({"v": 1, "t": self.t, "rows": self.rows, "last": self.last, "bsl": self.bsl, "tp": self.tpend}, ensure_ascii=False, separators=(",", ":"))
             self._dirty = False
             self._saved = time.time()
-        tmp = self.path + ".tmp"
         try:
-            with open(tmp, "w", encoding="utf-8") as f:
-                f.write(data)
-            os.replace(tmp, self.path)
+            store_guard.write_text(self.path, data)
         except OSError as e:
             self.log("[家計簿] 保存できませんでした: {}".format(e))
 
