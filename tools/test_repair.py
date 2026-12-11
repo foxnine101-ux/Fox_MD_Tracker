@@ -446,7 +446,10 @@ def test_unreadable_then_repair(tmp):
     led3 = lc.Ledger(lp, log=quiet)
     led3._dirty = True
     led3.save(force=True)
-    check("家計簿が読めなければ保存しない(元のまま)", open(lp, encoding="utf-8").read() == "{x")
+    asd = os.path.join(d, sg.ASIDE_DIR)
+    kept = [f for f in (os.listdir(asd) if os.path.isdir(asd) else []) if f.startswith("家計簿_bom")]
+    check("壊れた家計簿は、バックアップが無ければ「読めなかった記録」へよけて新しく始める(元の中身は消さない)",
+          len(kept) == 1 and open(os.path.join(asd, kept[0]), encoding="utf-8").read() == "{x" and not led3._load_failed)
 
 
 with tempfile.TemporaryDirectory() as tmp:

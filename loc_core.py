@@ -113,6 +113,16 @@ class LocLog(object):
                 self.log("[道のり記録] 書けませんでした:", e)
             self.err = str(e)
 
+    def release(self):
+        """開いている今日の記録ファイルを閉じる(修復が壊れた行を除いて置きかえるため。次に書くとき、また開く)"""
+        with self.lock:
+            try:
+                if self._f:
+                    self._f.close()
+            except OSError:
+                pass
+            self._f = None
+
     def _rec(self, key, ev, m, **kw):
         c = self.md.conn.get(key) or {}
         rec = {"v": V, "t": round(self.now(), 3), "ev": ev, "c": self.md.name_for(key) or "", "map": m}

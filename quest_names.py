@@ -279,8 +279,8 @@ def load_quest_names(system_dir, cache_path=None):
             print("[クエスト名] .lub を読めませんでした:", e)
     if cache_path and names:
         try:
-            with open(cache_path, "w", encoding="utf-8") as fh:
-                json.dump({"stamp": stamp, "names": {str(k): v for k, v in names.items()}}, fh, ensure_ascii=False)
+            import store_guard
+            store_guard.write_text(cache_path, json.dumps({"stamp": stamp, "names": {str(k): v for k, v in names.items()}}, ensure_ascii=False))
         except Exception:
             pass
     return names

@@ -23,6 +23,7 @@ import urllib.parse
 import urllib.request
 
 import netutil
+import store_guard
 
 BASE = "https://rotool.gungho.jp"
 UA = "Fox_MD_Tracker (personal local cache; 1 request / 3+ sec; no redistribution)"
@@ -242,12 +243,8 @@ class Official(object):
 
     # ---------- 保存 ----------
     def load(self):
-        try:
-            with open(self.path, "r", encoding="utf-8") as f:
-                d = json.load(f)
-        except (OSError, ValueError):
-            return
-        if not isinstance(d, dict):
+        d, st = store_guard.read_json(self.path, log=self.log, validate=lambda x: isinstance(x, dict))
+        if st not in ("ok", "restored"):
             return
         self.enabled = d.get("enabled", True) is not False
         self.mobs = d.get("mobs") or {}
@@ -273,11 +270,9 @@ class Official(object):
                 return
             self.changed = False
         with self._save_lock:                             # ファイルへの書き込みは同時に1つだけ
-            tmp = self.path + ".tmp"
             try:
-                with open(tmp, "w", encoding="utf-8") as f:
-                    f.write(text)
-                os.replace(tmp, self.path)
+                if not store_guard.write_text(self.path, text):      # 起動で読めなかったときは書かない
+                    self.changed = True
             except OSError as e:
                 self.changed = True
                 self.log("[公式] 保存できませんでした: {}".format(e))

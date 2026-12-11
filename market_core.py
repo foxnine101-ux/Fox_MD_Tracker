@@ -19,6 +19,7 @@ import urllib.parse
 import urllib.request
 
 import netutil
+import store_guard
 
 BASE = "https://rotool.gungho.jp"
 UA = "Fox_MD_Tracker (personal local cache; 1 request / 3+ sec; no redistribution)"
@@ -60,32 +61,21 @@ class Market(object):
         self.load()
 
     def load(self):
-        try:
-            with open(self.path, "r", encoding="utf-8") as f:
-                d = json.load(f)
-            if isinstance(d, dict):
-                self.data = d
-        except (OSError, ValueError):
-            self.data = {}
-        try:
-            with open(self.count_path, "r", encoding="utf-8") as f:
-                c = json.load(f)
-            if isinstance(c, dict) and isinstance(c.get("n"), int):
-                self.counts = {"day": str(c.get("day") or ""), "n": c["n"]}
-        except (OSError, ValueError):
-            pass
+        """読めなければ空で始めるが、元のファイルは上書きで消さない(store_guard: バックアップから戻す・開けないときは書かない)"""
+        d, st = store_guard.read_json(self.path, log=self.log, validate=lambda x: isinstance(x, dict))
+        self.data = d if st in ("ok", "restored") else {}
+        c, st = store_guard.read_json(self.count_path, log=self.log, validate=lambda x: isinstance(x, dict) and isinstance(x.get("n"), int))
+        if st in ("ok", "restored"):
+            self.counts = {"day": str(c.get("day") or ""), "n": c["n"]}
 
     def save(self):
         if not self.dirty:
             return
-        tmp = self.path + ".tmp"
         try:
             with self.lock:                         # 書くのも1つずつ(同時に書いて、片方の記録が消えないように)
                 text = json.dumps(self.data, ensure_ascii=False, separators=(",", ":"))
-                with open(tmp, "w", encoding="utf-8") as f:
-                    f.write(text)
-                os.replace(tmp, self.path)
-                self.dirty = False
+                if store_guard.write_text(self.path, text):      # 起動で読めなかったときは書かない(False)
+                    self.dirty = False
         except OSError as e:
             self.log("[相場] 保存できませんでした: {}".format(e))
 
@@ -257,10 +247,7 @@ class Market(object):
             self.counts["n"] += 1
             c = dict(self.counts)
         try:
-            tmp = self.count_path + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(c, f)
-            os.replace(tmp, self.count_path)
+            store_guard.write_text(self.count_path, json.dumps(c))
         except OSError:
             pass
 

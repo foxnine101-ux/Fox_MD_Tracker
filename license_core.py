@@ -16,6 +16,7 @@ import urllib.error
 import urllib.request
 
 import netutil
+import store_guard
 
 LICENSE_URL = "https://fox-md-license.foxnine101.workers.dev"            # 例: "https://fox-md-license.<アカウント>.workers.dev"(サーバーを作ったらここに入れる)
 ENFORCE = False             # True にすると、キーが無効・未入力のとき画面をふさぐ(画面側の判断。ここでは state を返すだけ)
@@ -45,20 +46,17 @@ class License:
         self.d = {}                                   # {key, name, last_ok, bad: 理由 or ""}
         self._dk_try = {}
         self.msg = ""
-        try:
-            with open(self.path, encoding="utf-8") as f:
-                self.d = json.load(f)
-            if not isinstance(self.d, dict):
-                self.d = {}
-        except Exception:
-            self.d = {}
+        self.load()
+
+    def load(self):
+        """利用キーの入ったファイル。読めないとき(壊れている・開けない)は store_guard が対処する(バックアップから戻す・書かない)。
+        空で始めて上書きすると、利用キーを入れ直すことになる"""
+        d, st = store_guard.read_json(self.path, log=self.log, validate=lambda x: isinstance(x, dict))
+        self.d = d if st in ("ok", "restored") else {}
 
     def _save(self):
         try:
-            tmp = self.path + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(self.d, f, ensure_ascii=False)
-            os.replace(tmp, self.path)
+            store_guard.write_text(self.path, json.dumps(self.d, ensure_ascii=False))
         except Exception as e:
             self.log("[利用キー] 保存できません:", e)
 
