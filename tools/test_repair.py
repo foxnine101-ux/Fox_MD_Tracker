@@ -408,6 +408,46 @@ def test_unreadable_then_repair(tmp):
     out = md_tracker.repair_split(core, fix_startup=False)
     check("修復で読めなかった記録も戻る: {}".format(sorted(core.chars)), sorted(core.chars) == ["New@" + B1, "Old@" + B1] and len(out["copies"]) == 1)
 
+    print("--- レビューの指摘: 行き先が書けないときはまとめない・壊れた写しは片づける・家計簿を2回目の失敗で上書きしない ---")
+    sg = md_tracker.store_guard
+    cp = os.path.join(d, "md_state-PC2.json")
+    with open(cp, "w", encoding="utf-8") as f:
+        json.dump({"chars": {"Z@" + B1: {"quests": {}, "seen": 1}}}, f)
+    sg.BLOCKED.add(os.path.abspath(md_tracker.STATE_FILE))
+    try:
+        out = md_tracker.merge_record_copies(core)
+    finally:
+        sg.BLOCKED.clear()
+    check("md_state.json が書けない起動では、写しをまとめず移さない", "Z@" + B1 not in core.chars and os.path.exists(cp) and "error" in out[0])
+    real_chars = md_tracker.CHARS
+    cc = os.path.join(d, "char_state-PC2.json")
+    with open(cc, "w", encoding="utf-8") as f:
+        json.dump({"chars": {}}, f)
+    md_tracker.CHARS = None
+    try:
+        out = md_tracker.merge_record_copies(core)
+    finally:
+        md_tracker.CHARS = real_chars
+    check("キャラの記録が読み込めていない起動では、char_state の写しを移さない", os.path.exists(cc))
+    os.remove(cc)
+    with open(cp, "w", encoding="utf-8") as f:
+        f.write("{broken")
+    out = md_tracker.merge_record_copies(core)
+    check("壊れた写しは「壊れていた写し」へ片づけ、次は出ない",
+          not os.path.exists(cp) and os.path.isdir(os.path.join(d, sg.MERGED_DIR, "壊れていた写し")) and md_tracker.merge_record_copies(core) == [])
+    import ledger_core as lc
+    lp = os.path.join(d, "家計簿_bom.json")
+    with open(lp, "w", encoding="utf-8-sig") as f:
+        json.dump({"rows": [{"t": 9e9, "x": 1}]}, f)
+    led2 = lc.Ledger(lp, log=quiet)
+    check("BOM つきの家計簿も読める", len(led2.rows) == 1 and not led2._load_failed)
+    with open(lp, "w", encoding="utf-8") as f:
+        f.write("{x")
+    led3 = lc.Ledger(lp, log=quiet)
+    led3._dirty = True
+    led3.save(force=True)
+    check("家計簿が読めなければ保存しない(元のまま)", open(lp, encoding="utf-8").read() == "{x")
+
 
 with tempfile.TemporaryDirectory() as tmp:
     test_plain_merge(tmp)

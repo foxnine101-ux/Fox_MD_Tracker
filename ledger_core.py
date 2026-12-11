@@ -86,25 +86,28 @@ class Ledger(object):
         self._diag = {}
         self._nlog = 0
         self._nother = 0
+        self._load_failed = False
         self.load()
 
     # ---------- 保存 ----------
     def load(self):
         try:
-            with open(self.path, encoding="utf-8") as f:
+            with open(self.path, encoding="utf-8-sig") as f:
                 d = json.load(f)
             self.rows = d.get("rows") or []
             self.last = d.get("last") or {}
             self.t = d.get("t") or 0
             self.bsl = d.get("bsl") or []
             self.tpend = d.get("tp") or {}
-        except (OSError, ValueError):
-            pass
+        except (OSError, ValueError) as e:
+            if os.path.exists(self.path):          # あるのに読めない → この起動の間は書かない(空で上書きしない)
+                self._load_failed = True
+                self.log("[家計簿] 家計簿.json が読めないので、この起動の間は保存しません: {!r}".format(e))
         self._backfill()
 
     def save(self, force=False):
         with self.lock:
-            if not self._dirty or (not force and time.time() - self._saved < 20) or self.blocked():
+            if not self._dirty or (not force and time.time() - self._saved < 20) or self.blocked() or self._load_failed:
                 return
             cut = time.time() - KEEP_DAYS * 86400
             self.rows = [r for r in self.rows if r["t"] >= cut][-KEEP_ROWS:]

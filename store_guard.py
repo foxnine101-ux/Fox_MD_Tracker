@@ -111,6 +111,8 @@ def read_json(path, log=print, restore=True, backup=True, opener=open, sleep=tim
             return _recover(path, e, log, opener)
         except OSError as e:
             w = _winerr(e)
+            if not restore:                       # 写し(衝突コピーなど)を読むとき: 待たない・書かない印も付けない(修復で何秒も止めない)
+                return None, "unreadable"
             if w in CLOUD_NEEDS_USER:             # ③ 待っても直らない
                 return _block(path, log, "OneDrive のクラウドにだけある記録を取り寄せられません({}・エラー {})。"
                               "OneDrive を起動し、ネットにつないでから、ツールを起動し直してください".format(CLOUD_NEEDS_USER[w], w))
@@ -168,7 +170,8 @@ def _recover(path, err, log, opener):
     for c in backups_of(path):
         try:
             d = _read(c, opener)
-            good = (c, d)
+            when = time.strftime("%m/%d %H:%M", time.localtime(os.path.getmtime(c)))
+            good = (c, d, when)
             break
         except (OSError, ValueError):
             continue
@@ -179,13 +182,13 @@ def _recover(path, err, log, opener):
         return _block(path, log, "中身が壊れていて({!r})、よけることもできません({!r})".format(err, e2))
     rel = os.path.relpath(dst, os.path.dirname(path))
     if good:
-        c, d = good
+        c, d, when = good
         try:
             shutil.copy2(c, path) if not c.endswith(".tmp") else os.replace(c, path)
         except OSError as e3:
             return _block(path, log, "中身が壊れていて、バックアップを戻せません({!r})".format(e3))
         log("[記録] {} の中身が壊れていました({!r})。壊れたものは「{}」へよけ、バックアップ {}({}) から戻しました".format(
-            name, err, rel, os.path.relpath(c, os.path.dirname(path)), time.strftime("%m/%d %H:%M", time.localtime(os.path.getmtime(path)))))
+            name, err, rel, os.path.relpath(c, os.path.dirname(path)), when))
         return d, "restored"
     log("[記録] {} の中身が壊れていて({!r})、使えるバックアップもありません。壊れたものは「{}」へよけて、新しく始めます".format(name, err, rel))
     return None, "aside"
@@ -285,9 +288,9 @@ def find_copies(folder, names):
     return out
 
 
-def put_away(path, folder):
-    """まとめ終わった写しを「まとめ済みの写し」へ移す(消さない)。移した先を返す。"""
-    root = os.path.join(folder, MERGED_DIR)
+def put_away(path, folder, sub=""):
+    """まとめ終わった写しを「まとめ済みの写し」(sub があればその中のフォルダ)へ移す(消さない)。移した先を返す。"""
+    root = os.path.join(folder, MERGED_DIR, sub) if sub else os.path.join(folder, MERGED_DIR)
     os.makedirs(root, exist_ok=True)
     dst = os.path.join(root, os.path.basename(path))
     n = 1

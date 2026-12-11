@@ -657,7 +657,18 @@ def merge_record_copies(core, put_away=True):
             print("[修復] バックアップを取れませんでした:", e)
     for base, path in copies:
         rel = os.path.relpath(path, DATA_HOME)
+        target = {os.path.basename(f): f for f in record_files()}[base]
+        if store_guard.blocked(target) or (target == CHAR_STATE_FILE and CHARS is None) or (target == DMG_FILE and DMG is None):
+            out.append({"file": rel, "error": "{} がこの起動で読めていないので、まとめません(ツールを起動し直してから、もう一度押してください)".format(base)})
+            continue
         d, st = store_guard.read_json(path, restore=False, backup=False)      # 写しは戻さない・よけない(読めなければ残しておく)
+        if st == "corrupt":         # 中身が壊れている写しは、まとめられない。毎回出ないよう片づける(消さない)
+            try:
+                store_guard.put_away(path, DATA_HOME, "壊れていた写し")
+                out.append({"file": rel, "error": "中身が壊れていて読めません(「{}」の中の「壊れていた写し」へ移しました)".format(store_guard.MERGED_DIR)})
+            except OSError:
+                out.append({"file": rel, "error": "中身が壊れていて読めません"})
+            continue
         if st != "ok":
             out.append({"file": rel, "error": "読めません(OneDrive の同期が終わってから、もう一度押してください)"})
             continue
@@ -3117,6 +3128,11 @@ def main():
                              extras=[("動作ログを長期保存(自分用)", lambda: set_log_keep(not LOG_KEEP), lambda: LOG_KEEP)])
             th = threading.Thread(target=run_loop, args=(core, lock, cfg, stop), daemon=True)
             th.start()
+            if store_guard.BLOCKED:          # 記録が読めず、この起動の間は保存しない → 気づけるよう1回知らせる
+                _bl = ", ".join(sorted(os.path.basename(x) for x in store_guard.BLOCKED))
+                threading.Timer(5, lambda: TRAY and TRAY.notify(
+                    "記録({})が読めないので、この起動の間は保存しません。OneDrive の同期が終わってから、ツールを起動し直してください".format(_bl),
+                    "Fox_MD_Tracker")).start()
             if app is not None:
                 global SHOW_HOOK
                 SHOW_HOOK = app.show
