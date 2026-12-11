@@ -183,43 +183,107 @@ def test_order():
 
 
 def test_read_guard(tmp):
-    print("--- 記録が読めないとき(OneDrive のクラウドのみ・同期中・書きかけ): 空で上書きしない ---")
+    print("--- 記録が読めないとき: 理由ごとの対処。元の中身は上書きしない ---")
     import store_guard
     logs = []
-    p = os.path.join(tmp, "md_state.json")
-    check("無いファイルは missing", store_guard.read_json(p, log=logs.append) == (None, "missing"))
-    with open(p, "w", encoding="utf-8") as f:
-        json.dump({"chars": {"A": {}}}, f)
-    check("読めれば ok", store_guard.read_json(p, log=logs.append) == ({"chars": {"A": {}}}, "ok"))
-    # 同期中: 2回目までは書きかけ、3回目で読める
-    with open(p, "w", encoding="utf-8") as f:
-        f.write('{"chars": {"A"')
-    n = [0]
+    nosleep = lambda s: None
 
-    def sync_done(s):
-        n[0] += 1
-        if n[0] == 2:
-            with open(p, "w", encoding="utf-8") as f:
-                json.dump({"chars": {"B": {}}}, f)
-    check("少し待って読み直す", store_guard.read_json(p, tries=5, log=logs.append, sleep=sync_done) == ({"chars": {"B": {}}}, "ok"))
-    # 読めないまま → よけて空で始める(元のファイルは消えない)
-    with open(p, "w", encoding="utf-8") as f:
-        f.write('{"broken')
-    d, st = store_guard.read_json(p, tries=2, log=logs.append, sleep=lambda s: None)
+    def put(path, text):
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+
+    def raising(path, errs, then=open):
+        """最初の len(errs) 回は errs のエラー(winerror つき OSError)を出し、そのあとは本物の open"""
+        n = [0]
+
+        def op(p, mode="r", **kw):
+            if os.path.abspath(p) == os.path.abspath(path) and n[0] < len(errs):
+                n[0] += 1
+                e = OSError(errs[n[0] - 1], "test")
+                e.winerror = errs[n[0] - 1]
+                raise e
+            return then(p, mode, **kw)
+        return op, n
+
+    p = os.path.join(tmp, "md_state.json")
+    # ① 無い
+    check("無いファイルは missing", store_guard.read_json(p, log=logs.append) == (None, "missing"))
+    put(p + ".tmp", '{"chars": {"T": {}}}')
+    check("無くて保存の途中の .tmp が読めれば、それを使う",
+          store_guard.read_json(p, log=logs.append) == ({"chars": {"T": {}}}, "restored") and os.path.exists(p) and not os.path.exists(p + ".tmp"))
+    put(p, '{"chars": {"A": {}}}')
+    check("読めれば ok", store_guard.read_json(p, log=logs.append, backup=False) == ({"chars": {"A": {}}}, "ok"))
+    # ② ほかのプロセスが開いている(32 共有違反): 待てば読める。中身はそのまま・よけない
+    op, n = raising(p, [32, 32, 33])
+    waits = []
+    check("書き込み中(エラー 32・33)は待ってから読む", store_guard.read_json(p, log=logs.append, opener=op, sleep=waits.append, backup=False)
+          == ({"chars": {"A": {}}}, "ok") and waits == [0.25, 0.5, 1])
+    op, n = raising(p, [32] * 20)
+    waits = []
+    st = store_guard.read_json(p, log=logs.append, opener=op, sleep=waits.append)[1]
+    check("ずっと開けなければ blocked(合計 {} 秒待つ)・ファイルはそのまま".format(sum(waits)),
+          st == "blocked" and store_guard.blocked(p) and os.path.exists(p) and sum(waits) < 10 and not os.path.isdir(os.path.join(tmp, store_guard.ASIDE_DIR)))
+    store_guard.BLOCKED.clear()
+    # ③ クラウドのみ: 開く処理が取り寄せを待つので、OneDrive が動いていない・ネットが無いは待たずに blocked
+    for code in (362, 388):
+        op, n = raising(p, [code] * 5)
+        waits = []
+        st = store_guard.read_json(p, log=logs.append, opener=op, sleep=waits.append)[1]
+        check("クラウドのみでエラー {} は待たずに blocked(よけない・新しく作らない)".format(code),
+              st == "blocked" and waits == [] and n[0] == 1 and os.path.exists(p))
+        store_guard.BLOCKED.clear()
+    op, n = raising(p, [389])
+    waits = []
+    check("取り寄せの失敗(389)は 3 秒あけて取り直す", store_guard.read_json(p, log=logs.append, opener=op, sleep=waits.append, backup=False)
+          == ({"chars": {"A": {}}}, "ok") and waits == [3])
+    op, n = raising(p, [389] * 5)
+    st = store_guard.read_json(p, log=logs.append, opener=op, sleep=nosleep)[1]
+    check("取り直してもだめなら blocked(2回まで)", st == "blocked" and n[0] == 3)
+    store_guard.BLOCKED.clear()
+    # ④ 壊れている: 1回だけ読み直す(直接書くファイルの書きかけ)
+    put(p, '{"chars": {"A"')
+    cnt = [0]
+
+    def write_done(s):
+        cnt[0] += 1
+        put(p, '{"chars": {"B": {}}}')
+    check("壊れていたら 0.5 秒あけて1回だけ読み直す", store_guard.read_json(p, log=logs.append, sleep=write_done, backup=False)
+          == ({"chars": {"B": {}}}, "ok") and cnt[0] == 1)
+    # 壊れたまま → 記録のバックアップから戻す(壊れたものはよける)
+    store_guard.keep_backup(p)
+    bk = os.path.join(tmp, store_guard.BACKUP_DIR, "md_state.json")
+    check("読めたときに「記録のバックアップ」をとる", json.load(open(bk, encoding="utf-8")) == {"chars": {"B": {}}})
+    put(p, "\x00" * 50)          # 停電・強制終了で NUL だけ
+    d, st = store_guard.read_json(p, log=logs.append, sleep=nosleep)
     side = os.listdir(os.path.join(tmp, store_guard.ASIDE_DIR))
-    check("読めなければ「読めなかった記録」へよける: {}".format(side), st == "aside" and d is None and not os.path.exists(p) and len(side) == 1)
-    check("よけた写しは修復の対象に見える", [b for b, _ in store_guard.find_copies(tmp, ["md_state.json"])] == ["md_state.json"])
+    check("壊れていればバックアップから戻す・壊れたものはよける: {}".format(side),
+          st == "restored" and d == {"chars": {"B": {}}} and json.load(open(p, encoding="utf-8")) == d and len(side) == 1)
+    # 「同期前のバックアップ」のほうが新しければそちら
+    sb = os.path.join(tmp, "同期前のバックアップ", "20991231_000000")
+    os.makedirs(sb)
+    put(os.path.join(sb, "md_state.json"), '{"chars": {"C": {}}}')
+    os.utime(bk, (1, 1))
+    put(p, "{")
+    check("一番新しい読めるバックアップから戻す", store_guard.read_json(p, log=logs.append, sleep=nosleep)[0] == {"chars": {"C": {}}})
+    # バックアップが無い → よけて新しく
+    q2 = os.path.join(tmp, "被ダメ記録.json")
+    put(q2, '{"broken')
+    d, st = store_guard.read_json(q2, log=logs.append, sleep=nosleep)
+    check("バックアップが無ければ、よけて新しく(aside)", st == "aside" and d is None and not os.path.exists(q2))
+    check("よけた写しは修復の対象に見える", "被ダメ記録.json" in [b for b, _ in store_guard.find_copies(tmp, ["被ダメ記録.json"])])
+    # 衝突コピーを読むとき(restore=False)は、よけも戻しもしない
+    put(q2, "{")
+    check("写しを読むときは corrupt を返すだけ", store_guard.read_json(q2, restore=False, backup=False, sleep=nosleep) == (None, "corrupt") and open(q2).read() == "{")
     # よけることもできない → この起動の間は書かない
     q = os.path.join(tmp, "サーバー.json")
-    with open(q, "w", encoding="utf-8") as f:
-        f.write("{")
+    put(q, "{")
     real = store_guard.os.replace
 
     def no_move(a, b):
         raise PermissionError("locked")
     store_guard.os.replace = no_move
     try:
-        st = store_guard.read_json(q, tries=1, log=logs.append)[1]
+        st = store_guard.read_json(q, log=logs.append, sleep=nosleep)[1]
     finally:
         store_guard.os.replace = real
     check("よけられなければ blocked", st == "blocked" and store_guard.blocked(q))
@@ -230,10 +294,23 @@ def test_read_guard(tmp):
     check("blocked のファイルは保存で上書きしない(元の中身のまま・一時ファイルも残さない)",
           open(q, encoding="utf-8").read() == "{" and not os.path.exists(q + ".tmp"))
     store_guard.BLOCKED.clear()
+    os.remove(q)
     check("OneDrive の中か(環境変数)", store_guard.onedrive_root(r"C:\Users\u\OneDrive\デスクトップ\Fox_MD_Tracker", env={"OneDrive": r"C:\Users\u\OneDrive"}) == r"C:\Users\u\OneDrive")
     check("OneDrive の中か(フォルダ名・会社用)", store_guard.onedrive_root(r"C:\Users\u\OneDrive - Contoso\Desktop\x", env={}) == r"C:\Users\u\OneDrive - Contoso")
     check("OneDrive の外", store_guard.onedrive_root(r"C:\Fox_MD_Tracker", env={"OneDrive": r"C:\Users\u\OneDrive"}) == "")
     check("ふつうのファイルはクラウドのみではない", not store_guard.is_cloud_only(md_tracker.__file__))
+    if os.name == "nt":
+        pin = os.path.join(tmp, "pin.json")
+        put(pin, "{}")
+        store_guard.pin_local([pin])
+        check("「常にこのデバイスに保持」を付けても中身はそのまま", os.stat(pin).st_file_attributes & store_guard.ATTR_PINNED and open(pin).read() == "{}")
+        os.remove(pin)
+    for x in (p, q2):
+        if os.path.exists(x):
+            os.remove(x)
+    import shutil
+    for dname in (store_guard.ASIDE_DIR, store_guard.BACKUP_DIR, "同期前のバックアップ"):
+        shutil.rmtree(os.path.join(tmp, dname), ignore_errors=True)
 
 
 def test_find_copies(tmp):
@@ -290,6 +367,19 @@ def test_merge_copies(tmp):
     core.chars["D@18.182.57.99"] = {"quests": {}, "seen": 1}
     md_tracker.repair_split(core, fix_startup=False)
     check("行き先の表に無い IP はそのまま", "D@18.182.57.99" in core.chars)
+    # 行き先の表に無いが、名前も GID も同じキャラが Breidablik にいる → 同じワールド
+    core.chars["E@" + B1] = {"quests": {}, "seen": 1}
+    core.chars["E@18.182.57.98"] = {"quests": {}, "seen": 2}
+    core.char_info["E@" + B1] = {"gid": 777}
+    core.char_info["E@18.182.57.98"] = {"gid": 777}
+    md_tracker.repair_split(core, fix_startup=False)
+    check("名前と GID が同じキャラがいる IP はそのワールドへまとめる", "E@" + B1 in core.chars and "E@18.182.57.98" not in core.chars)
+    core.chars["F@" + B1] = {"quests": {}, "seen": 1}
+    core.chars["F@18.182.57.97"] = {"quests": {}, "seen": 2}
+    core.char_info["F@" + B1] = {"gid": 1}
+    core.char_info["F@18.182.57.97"] = {"gid": 2}
+    md_tracker.repair_split(core, fix_startup=False)
+    check("GID がちがえばまとめない", "F@18.182.57.97" in core.chars)
 
 
 def test_unreadable_then_repair(tmp):

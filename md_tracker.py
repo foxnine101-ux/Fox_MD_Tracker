@@ -294,7 +294,7 @@ def save_state(core):
 def load_servers():
     """見たことのあるサーバーと、表示の設定の「記録しないサーバー」を読む。"""
     d, st = store_guard.read_json(SERVERS_FILE)      # 読めないまま空で始めると、同じワールドの IP の対応が消えて分裂する
-    if st == "ok":
+    if st in ("ok", "restored"):
         SERVERS.restore(d)
     try:
         with open(VIEW_SETTINGS_FILE, "r", encoding="utf-8") as f:
@@ -536,7 +536,37 @@ def link_orphan_ips(core):
         worlds = set(SERVERS.canon(v) for a, v in SERVERS.addr.items() if v and a.rpartition(":")[0] == ip)
         if len(worlds) == 1 and SERVERS.link(ip, worlds.pop(), "記録にだけ残っていたマップサーバーの IP"):
             n += 1
-    return n
+    return n + link_ips_by_gid(core)
+
+
+def link_ips_by_gid(core):
+    """ワールド名が分からない IP(一覧に無い・名前が取れていない)の記録に、名前も GID も同じキャラが
+    ワールド名の分かっている IP にいれば、同じワールド(同じキャラは1つのワールドにしかいない)。行き先が1つに決まるときだけまとめる。
+    (ワールドが違えば GID が重なることはありうるので、名前も同じことを条件にする)"""
+    names = [n for n in _all_char_names(core) if "@" in n]
+    named = {}
+    for n in names:
+        b, ip = n.rsplit("@", 1)
+        c = SERVERS.canon(ip)
+        g = _gid_of(core, n)
+        if g and SERVERS.names.get(c):
+            named.setdefault((b, g), set()).add(c)
+    out = 0
+    seen = set()
+    for n in sorted(names):
+        c = SERVERS.canon(n.rsplit("@", 1)[1])
+        if c in seen or SERVERS.names.get(c):
+            continue
+        seen.add(c)
+        worlds = set()
+        for m in names:
+            mb, mip = m.rsplit("@", 1)
+            g = _gid_of(core, m) if SERVERS.canon(mip) == c else None
+            if g:
+                worlds |= named.get((mb, g), set())
+        if len(worlds) == 1 and SERVERS.link(c, worlds.pop(), "名前と GID が同じキャラがいる"):
+            out += 1
+    return out
 
 
 def record_files():
@@ -627,7 +657,7 @@ def merge_record_copies(core, put_away=True):
             print("[修復] バックアップを取れませんでした:", e)
     for base, path in copies:
         rel = os.path.relpath(path, DATA_HOME)
-        d, st = store_guard.read_json(path, tries=3, wait=0.5, aside_root=os.path.join(DATA_HOME, store_guard.MERGED_DIR, "読めない"))
+        d, st = store_guard.read_json(path, restore=False, backup=False)      # 写しは戻さない・よけない(読めなければ残しておく)
         if st != "ok":
             out.append({"file": rel, "error": "読めません(OneDrive の同期が終わってから、もう一度押してください)"})
             continue
@@ -741,9 +771,9 @@ ACCOUNTS_FILE = os.path.join(DATA_HOME, "accounts.json")
 
 def load_accounts(core):
     """自分のアカウントID(起動し直しても、すぐ自分のキャラを見分けられるように)。"""
-    d, st = store_guard.read_json(ACCOUNTS_FILE, tries=3)
+    d, st = store_guard.read_json(ACCOUNTS_FILE)
     try:
-        if st == "ok":
+        if st in ("ok", "restored"):
             core.account_aids |= set(int(x) for x in d)
     except Exception:
         pass
@@ -785,7 +815,7 @@ def apply_nyar_fix(core):
 
 def load_state(core):
     d, st = store_guard.read_json(STATE_FILE)
-    if st == "ok":
+    if st in ("ok", "restored"):
         try:
             core.restore(d)
         except Exception as e:
@@ -2731,7 +2761,7 @@ def main():
         CHARS.id2name.update(load_item_fix())          # この PC で付けたアイテム名
         try:
             d, st = store_guard.read_json(CHAR_STATE_FILE)
-            if st == "ok":
+            if st in ("ok", "restored"):
                 CHARS.restore(d)
             CHARS.claim_all()
         except Exception as e:
@@ -2747,7 +2777,7 @@ def main():
                                fix=SKFIX[0], efix=SKFIX[1], info=dmg_core.load_skill_info(resource("skill_info.json") or ""),
                                mobs=dmg_core.load_mob_info(resource("mob_info.json") or ""))
         d, st = store_guard.read_json(DMG_FILE)
-        if st == "ok":
+        if st in ("ok", "restored"):
             DMG.restore(d)
         print("被ダメの記録: スキル名 {}件 (手直し {}件) / モンスター {}件".format(len(DMG.skills), len(DMG.fix), len(DMG.mobs)))
         try:
@@ -2942,6 +2972,10 @@ def main():
             "OneDrive の中(同期とぶつかると記録が読めない・衝突コピーができることがあります。OneDrive の外へフォルダごと移すのがおすすめ)"
             if sd["onedrive"] else "OneDrive の外", ", ".join(sd["cloud_only"]) or "なし", ", ".join(sd["copies"]) or "なし",
             ", ".join(sd["blocked"]) or "なし"))
+        if sd["onedrive"]:      # 「常にこのデバイスに保持」(attrib +P と同じ)。記録がクラウドのみにならないように
+            n = store_guard.pin_local([DATA_HOME] + [p for p in record_files() + [LEDGER_FILE] if os.path.exists(p)])
+            if n:
+                print("[起動] OneDrive の「常にこのデバイスに保持」を記録のフォルダに付けました({} 個)".format(n))
     except Exception as e:
         print("[起動] 起動のしかたを調べられませんでした:", e)
     print("通信を読んでいます。ROでログイン・マップ移動するとCTが記録されます。")
