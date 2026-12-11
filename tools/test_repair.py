@@ -39,6 +39,9 @@ def setup(tmp):
     md_tracker.SERVERS, md_tracker.CHARS, md_tracker.DMG, md_tracker.LEDGER = srv, chars, dmg, led
     srv.on_merge = lambda old, new: md_tracker.merge_server_records(core, old, new)
     md_tracker.VIEW_SETTINGS_FILE = os.path.join(tmp, "表示の設定.json")
+    md_tracker.DATA_HOME = tmp                     # 修復は記録の写しを DATA_HOME で探す・バックアップも作る → 一時フォルダ
+    for k in ("STATE_FILE", "CHAR_STATE_FILE", "DMG_FILE", "SERVERS_FILE", "ACCOUNTS_FILE", "LEDGER_FILE"):
+        setattr(md_tracker, k, os.path.join(tmp, os.path.basename(getattr(md_tracker, k))))
     return srv, core, chars, dmg, led
 
 
@@ -179,10 +182,151 @@ def test_order():
     check("single_instance が load_state より前", main.index("single_instance()") < main.index("load_state(core)"))
 
 
+def test_read_guard(tmp):
+    print("--- 記録が読めないとき(OneDrive のクラウドのみ・同期中・書きかけ): 空で上書きしない ---")
+    import store_guard
+    logs = []
+    p = os.path.join(tmp, "md_state.json")
+    check("無いファイルは missing", store_guard.read_json(p, log=logs.append) == (None, "missing"))
+    with open(p, "w", encoding="utf-8") as f:
+        json.dump({"chars": {"A": {}}}, f)
+    check("読めれば ok", store_guard.read_json(p, log=logs.append) == ({"chars": {"A": {}}}, "ok"))
+    # 同期中: 2回目までは書きかけ、3回目で読める
+    with open(p, "w", encoding="utf-8") as f:
+        f.write('{"chars": {"A"')
+    n = [0]
+
+    def sync_done(s):
+        n[0] += 1
+        if n[0] == 2:
+            with open(p, "w", encoding="utf-8") as f:
+                json.dump({"chars": {"B": {}}}, f)
+    check("少し待って読み直す", store_guard.read_json(p, tries=5, log=logs.append, sleep=sync_done) == ({"chars": {"B": {}}}, "ok"))
+    # 読めないまま → よけて空で始める(元のファイルは消えない)
+    with open(p, "w", encoding="utf-8") as f:
+        f.write('{"broken')
+    d, st = store_guard.read_json(p, tries=2, log=logs.append, sleep=lambda s: None)
+    side = os.listdir(os.path.join(tmp, store_guard.ASIDE_DIR))
+    check("読めなければ「読めなかった記録」へよける: {}".format(side), st == "aside" and d is None and not os.path.exists(p) and len(side) == 1)
+    check("よけた写しは修復の対象に見える", [b for b, _ in store_guard.find_copies(tmp, ["md_state.json"])] == ["md_state.json"])
+    # よけることもできない → この起動の間は書かない
+    q = os.path.join(tmp, "サーバー.json")
+    with open(q, "w", encoding="utf-8") as f:
+        f.write("{")
+    real = store_guard.os.replace
+
+    def no_move(a, b):
+        raise PermissionError("locked")
+    store_guard.os.replace = no_move
+    try:
+        st = store_guard.read_json(q, tries=1, log=logs.append)[1]
+    finally:
+        store_guard.os.replace = real
+    check("よけられなければ blocked", st == "blocked" and store_guard.blocked(q))
+    md_tracker.SERVERS_FILE = q
+    md_tracker.SERVERS = server_core.Servers(log=quiet)
+    md_tracker.SERVERS.known = {B1: {"first": 1}}
+    md_tracker.save_servers()
+    check("blocked のファイルは保存で上書きしない(元の中身のまま・一時ファイルも残さない)",
+          open(q, encoding="utf-8").read() == "{" and not os.path.exists(q + ".tmp"))
+    store_guard.BLOCKED.clear()
+    check("OneDrive の中か(環境変数)", store_guard.onedrive_root(r"C:\Users\u\OneDrive\デスクトップ\Fox_MD_Tracker", env={"OneDrive": r"C:\Users\u\OneDrive"}) == r"C:\Users\u\OneDrive")
+    check("OneDrive の中か(フォルダ名・会社用)", store_guard.onedrive_root(r"C:\Users\u\OneDrive - Contoso\Desktop\x", env={}) == r"C:\Users\u\OneDrive - Contoso")
+    check("OneDrive の外", store_guard.onedrive_root(r"C:\Fox_MD_Tracker", env={"OneDrive": r"C:\Users\u\OneDrive"}) == "")
+    check("ふつうのファイルはクラウドのみではない", not store_guard.is_cloud_only(md_tracker.__file__))
+
+
+def test_find_copies(tmp):
+    print("--- 衝突コピーの見つけ方 ---")
+    import store_guard
+    d = os.path.join(tmp, "copies")
+    os.makedirs(os.path.join(d, store_guard.ASIDE_DIR))
+    for f in ("md_state.json", "md_state-DESKTOP-ABC.json", "md_state-DESKTOP-ABC-2.json", "md_state (1).json", "md_state.json.tmp",
+              "md_state_backup.json", "char_state-PC.json", "被ダメ記録-PC.json", "サーバー-PC.json"):
+        open(os.path.join(d, f), "w").close()
+    open(os.path.join(d, store_guard.ASIDE_DIR, "md_state_20261211_101010.json"), "w").close()
+    got = sorted(os.path.relpath(p, d) for _, p in store_guard.find_copies(d, ["md_state.json", "char_state.json", "被ダメ記録.json", "サーバー.json"]))
+    want = sorted(["md_state-DESKTOP-ABC.json", "md_state-DESKTOP-ABC-2.json", "md_state (1).json", "char_state-PC.json", "被ダメ記録-PC.json",
+                   "サーバー-PC.json", os.path.join(store_guard.ASIDE_DIR, "md_state_20261211_101010.json")])
+    check("衝突コピー・(1)・よけた記録を見つけ、.tmp や別名は拾わない: {}".format(got), got == want)
+
+
+def test_merge_copies(tmp):
+    print("--- 修復で衝突コピーをまとめる(OneDrive が作った md_state-PC名.json など) ---")
+    import store_guard
+    d = os.path.join(tmp, "merge")
+    os.makedirs(d)
+    srv, core, chars, dmg, led = setup(d)
+    with open(md_tracker.VIEW_SETTINGS_FILE, "w", encoding="utf-8") as f:
+        json.dump({}, f)
+    srv.restore({"known": {B1: {"first": 1}}, "names": {B1: "Breidablik"}})
+    core.restore({"chars": {"A@" + B1: {"quests": {"1": {"end": 10}}, "seen": 100}}, "char_info": {"A@" + B1: {"gid": 1, "lv": 200, "lv_t": 100}}})
+    chars.restore({"chars": {"A@" + B1: {"stats": {}, "derived": {"BaseLv": 200}, "updated": 100}}})
+    # 衝突コピー: A はもっと新しい記録、B はマップサーバーの IP(.202)で記録されていた
+    json.dump({"chars": {"A@" + B1: {"quests": {"2": {"end": 20}}, "seen": 300}, "B@" + B2: {"quests": {"3": {"end": 30}}, "seen": 200}},
+               "char_info": {"A@" + B1: {"gid": 1, "lv": 210, "lv_t": 300}, "B@" + B2: {"gid": 2}},
+               "history": [{"char": "B@" + B2, "map": "m", "t": 200}]},
+              open(os.path.join(d, "md_state-OTHERPC.json"), "w", encoding="utf-8"))
+    json.dump({"chars": {"B@" + B2: {"stats": {}, "derived": {"BaseLv": 99}, "updated": 200}}},
+              open(os.path.join(d, "char_state-OTHERPC.json"), "w", encoding="utf-8"))
+    json.dump({"known": {B2: {"first": 5}}, "names": {}, "addr": {B2 + ":5121": B1}},
+              open(os.path.join(d, "サーバー-OTHERPC.json"), "w", encoding="utf-8"))
+    out = md_tracker.repair_split(core, fix_startup=False)
+    check("写しを3つまとめた: {}".format(out["copies"]), len(out["copies"]) == 3 and all("error" not in c for c in out["copies"]))
+    check("同じキャラは CT を両方・Lv は新しい方", set(map(str, core.chars["A@" + B1]["quests"])) == {"1", "2"} and core.char_info["A@" + B1]["lv"] == 210)
+    check("写しにだけいたキャラも入り、マップサーバーの IP は Breidablik へまとまる: {}".format(sorted(core.chars)),
+          sorted(core.chars) == ["A@" + B1, "B@" + B1] and "B@" + B1 in chars.chars and core.history[-1]["char"] == "B@" + B1)
+    left = sorted(os.listdir(d))
+    check("まとめた写しは「まとめ済みの写し」へ移す(消さない): {}".format(left), not any("OTHERPC" in f for f in left)
+          and len(os.listdir(os.path.join(d, store_guard.MERGED_DIR))) == 3)
+    check("書きかえる前のバックアップを取る", os.path.isdir(os.path.join(d, "同期前のバックアップ")))
+    check("2回目は写しなし", md_tracker.repair_split(core, fix_startup=False)["copies"] == [])
+    # サーバーの一覧に無い IP(.204)が記録にだけ残っている。行き先の表では Breidablik のマップサーバー
+    B4 = "18.182.57.204"
+    core.chars["C@" + B4] = {"quests": {}, "seen": 1}
+    srv.addr[B4 + ":5130"] = B1
+    md_tracker.repair_split(core, fix_startup=False)
+    check("記録にだけ残るマップサーバーの IP も行き先の表でまとめる", "C@" + B1 in core.chars and "C@" + B4 not in core.chars)
+    core.chars["D@18.182.57.99"] = {"quests": {}, "seen": 1}
+    md_tracker.repair_split(core, fix_startup=False)
+    check("行き先の表に無い IP はそのまま", "D@18.182.57.99" in core.chars)
+
+
+def test_unreadable_then_repair(tmp):
+    print("--- 起動時に読めなかった記録を、修復で取り戻す ---")
+    d = os.path.join(tmp, "unread")
+    os.makedirs(d)
+    srv, core, chars, dmg, led = setup(d)
+    with open(md_tracker.VIEW_SETTINGS_FILE, "w", encoding="utf-8") as f:
+        json.dump({}, f)
+    full = {"chars": {"Old@" + B1: {"quests": {"7": {"end": 70}}, "seen": 50}}}
+    with open(md_tracker.STATE_FILE, "w", encoding="utf-8") as f:
+        f.write(json.dumps(full)[:-3])               # 同期の最中で途中までしか読めない
+    real = md_tracker.store_guard.time.sleep
+    md_tracker.store_guard.time.sleep = lambda s: None
+    try:
+        md_tracker.load_state(core)
+    finally:
+        md_tracker.store_guard.time.sleep = real
+    check("読めない → 空で始めるが、元のファイルはよけてある", core.chars == {} and not os.path.exists(md_tracker.STATE_FILE))
+    aside = os.path.join(d, md_tracker.store_guard.ASIDE_DIR)
+    f0 = os.path.join(aside, os.listdir(aside)[0])
+    with open(f0, "w", encoding="utf-8") as f:       # 同期が終わって中身が読めるようになった
+        json.dump(full, f)
+    core.restore({"chars": {"New@" + B1: {"quests": {}, "seen": 60}}})
+    md_tracker.save_state(core)
+    out = md_tracker.repair_split(core, fix_startup=False)
+    check("修復で読めなかった記録も戻る: {}".format(sorted(core.chars)), sorted(core.chars) == ["New@" + B1, "Old@" + B1] and len(out["copies"]) == 1)
+
+
 with tempfile.TemporaryDirectory() as tmp:
     test_plain_merge(tmp)
     test_server_repair(tmp)
     test_startup_file(tmp)
+    test_read_guard(tmp)
+    test_find_copies(tmp)
+    test_merge_copies(tmp)
+    test_unreadable_then_repair(tmp)
 test_other_exes()
 test_single_instance()
 test_show_running()

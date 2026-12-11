@@ -16,6 +16,11 @@ function repairDiagHtml(d) {
     ["Windows 起動時の自動起動", !d.frozen ? "（開発版のため調べません）" : !st.on ? "なし" : st.ok ? "この exe（正常）" : '<b class="bad">別の exe を指しています</b>：' + esc(st.target || "読めません")],
     ["別の場所で動いている exe", (d.others || []).length ? '<b class="bad">' + d.others.map(esc).join("<br>") + "</b>" : "なし"],
   ];
+  const sd = d.storage || {};
+  rows.push(["OneDrive", sd.onedrive ? '<b class="bad">OneDrive の中です</b>' : "外（正常）"]);
+  if ((sd.cloud_only || []).length) rows.push(["クラウドのみの記録", '<b class="bad">' + sd.cloud_only.map(esc).join("、") + "</b>"]);
+  if ((sd.copies || []).length) rows.push(["記録の写し（衝突コピーなど）", sd.copies.map(esc).join("<br>")]);
+  if ((sd.blocked || []).length) rows.push(["この起動で書かない記録", '<b class="bad">' + sd.blocked.map(esc).join("、") + "</b>（読めなかったため。同期が終わってから起動し直してください）"]);
   return '<table class="repairtbl">' + rows.map(([k, v]) => `<tr><th>${k}</th><td>${v}</td></tr>`).join("") + "</table>";
 }
 function repairListHtml(j, done) {
@@ -36,11 +41,13 @@ async function showRepair() {
   try { j = await (await fetch("/api/repair")).json(); } catch (e) { body.innerHTML = "調べられませんでした: " + esc(e.message || e); return; }
   const frozen = !!(j.diag || {}).frozen;      // ソースから動かしているとき(開発用)は、自動起動の行き先を直さない・注意も出さない
   const st = frozen ? (j.diag || {}).startup || {} : {}, others = (j.diag || {}).others || [];
-  const plan = repairListHtml(j);
+  const plan = repairListHtml(j), sd = (j.diag || {}).storage || {};
   body.innerHTML = `<p>同じワールドなのに別のサーバーに分かれた記録や、同じキャラが「名前だけ」と「名前（サーバー）」の2人に分かれた記録を、1つにまとめ直します。何度押しても大丈夫です。</p>
     ${plan || '<p class="muted">名前だけの古い記録で、まとめるものはありません（サーバーのまとめ直しは押すと確かめます）。</p>'}
     <div style="margin-top:8px"><b>起動のしかた</b></div>${repairDiagHtml(j.diag)}
     ${st.on && !st.ok ? '<p class="bad">自動起動が別の場所の exe を指しています。「まとめ直す」で、この exe に直します。</p>' : ""}
+    ${(sd.copies || []).length ? '<p>OneDrive などが作った記録の写し（' + sd.copies.length + ' 個）も、いまの記録へまとめます（写しは「まとめ済みの写し」フォルダへ移します。消しません）。</p>' : ""}
+    ${sd.onedrive ? '<p class="bad">記録が OneDrive の中にあります。同期とぶつかると記録が読めなかったり、写しができて記録が分かれることがあります。ツールを終了してから、フォルダごと OneDrive の外（例: C:\\Fox_MD_Tracker）へ移し、ショートカットを作り直すのがおすすめです。</p>' : ""}
     ${others.length ? '<p class="bad">別の場所の Fox_MD_Tracker も動いています。記録はそれぞれの場所に別々に貯まります。使わない方は右下のアイコンから終了し、ショートカットをこの exe に作り直してください。</p>' : ""}
     <div style="margin-top:10px;display:flex;gap:8px"><button id="repairgo">まとめ直す</button><button class="ghost" id="repairno">閉じる</button></div>`;
   d.querySelector("#repairno").onclick = () => d.remove();
@@ -54,6 +61,7 @@ async function showRepair() {
       "別の IP に分かれていた記録の付けかえ: " + r.records + " 件",
       "名前だけの古い記録のまとめ: " + (r.merged || []).length + " 人",
       r.fixed_startup ? "Windows 起動時の自動起動を、この exe に直しました" : "",
+      ...(r.copies || []).map((c) => "記録の写し " + c.file + (c.error ? ": まとめられませんでした（" + c.error + "）" : ": まとめました（キャラ " + c.chars + " 人）")),
     ].filter(Boolean);
     body.innerHTML = '<p><b>まとめ直しました。</b></p><ul>' + lines.map((x) => "<li>" + esc(x) + "</li>").join("") + "</ul>" + repairListHtml(r, true) +
       '<div style="margin-top:8px"><b>起動のしかた</b></div>' + repairDiagHtml(r.diag) +

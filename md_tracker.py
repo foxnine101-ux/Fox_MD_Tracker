@@ -45,6 +45,7 @@ import md_core
 import muscle_core         # マッスルマーチ(24th)の20分サイクルと通知のタイミング
 import quest_names
 import server_core          # どのサーバー(ワールド)の通信か。記録しないサーバーを読み飛ばす
+import store_guard          # 記録が読めないとき空で作り直して上書きしない・衝突コピーを探す(OneDrive などの中で動かすとき)
 import instance_check       # 別の場所の exe が動いていないか・自動起動の行き先(歯車の「修復」・二重起動のとき)
 import ratorio_core         # ROラトリオHub(計算機)をフォークから取り込んで配る
 import loc_core             # 道のり記録(試験): MD の中のマップ移動・座標・被ダメを1行ずつ残す(この PC だけ)
@@ -292,11 +293,9 @@ def save_state(core):
 
 def load_servers():
     """見たことのあるサーバーと、表示の設定の「記録しないサーバー」を読む。"""
-    try:
-        with open(SERVERS_FILE, "r", encoding="utf-8") as f:
-            SERVERS.restore(json.load(f))
-    except (OSError, ValueError):
-        pass
+    d, st = store_guard.read_json(SERVERS_FILE)      # 読めないまま空で始めると、同じワールドの IP の対応が消えて分裂する
+    if st == "ok":
+        SERVERS.restore(d)
     try:
         with open(VIEW_SETTINGS_FILE, "r", encoding="utf-8") as f:
             SERVERS.set_ignore(json.load(f).get("ignoreServers"))
@@ -526,12 +525,143 @@ def rename_char_everywhere(core, old, new):
     core.changed = True
 
 
+def link_orphan_ips(core):
+    """記録の「名前@IP」にだけ残っていて、サーバーの一覧(SERVERS.known)に無い IP(サーバー.json が読めず作り直された・
+    衝突コピーから戻した記録など)。マップサーバーの行き先(addr)でその IP を教えたワールドが1つだけなら、そこへまとめる。"""
+    ips = set(n.rsplit("@", 1)[1] for n in _all_char_names(core) if "@" in n)
+    n = 0
+    for ip in sorted(ips):
+        if SERVERS.canon(ip) != ip or ip in SERVERS.known:
+            continue
+        worlds = set(SERVERS.canon(v) for a, v in SERVERS.addr.items() if v and a.rpartition(":")[0] == ip)
+        if len(worlds) == 1 and SERVERS.link(ip, worlds.pop(), "記録にだけ残っていたマップサーバーの IP"):
+            n += 1
+    return n
+
+
+def record_files():
+    """「修復」で写し(衝突コピー・読めなかった記録)をまとめる記録のファイル"""
+    return [SERVERS_FILE, STATE_FILE, CHAR_STATE_FILE, DMG_FILE, ACCOUNTS_FILE]
+
+
+def _merge_copy(core, base, d):
+    """記録の写し d(base の形)を、いまの記録へまとめる。同じキャラは今までのまとめと同じ決まり(MD は最後に見た方・CT は両方、
+    装備は更新の新しい方、被ダメは無い場所だけ足す)。いまの記録を消すことはない。まとめたキャラの数を返す。"""
+    tag = "\x00写し\x00"
+    n = 0
+    if base == os.path.basename(STATE_FILE):
+        tmp = md_core.MDCore({}, log=lambda *a: None)
+        tmp.restore(d)
+        for name in set(tmp.chars) | set(tmp.char_info):
+            if name in tmp.chars:
+                core.chars[tag + name] = tmp.chars[name]
+            if name in tmp.char_info:
+                core.char_info[tag + name] = tmp.char_info[name]
+            core.rename_char(tag + name, name)
+            n += 1
+        have = set((h.get("char"), h.get("t"), h.get("map")) for h in core.history)
+        add = [h for h in tmp.history if (h.get("char"), h.get("t"), h.get("map")) not in have]
+        if add:
+            core.history = sorted(core.history + add, key=lambda h: h.get("t") or 0)[-md_core.HISTORY_MAX:]
+        for dst, src in ((core.gid_name, tmp.gid_name), (core.aid_name, tmp.aid_name), (core.quest_meta, tmp.quest_meta)):
+            for k, v in src.items():
+                dst.setdefault(k, v)
+        core.account_aids |= set(tmp.account_aids)
+    elif base == os.path.basename(CHAR_STATE_FILE) and CHARS is not None:
+        for name, v in (d.get("chars") or {}).items():
+            CHARS.chars[tag + name] = v
+            CHARS.rename_char(tag + name, name)
+            n += 1
+        for key in ("sets", "shadows", "sim_links"):
+            for k, v in (d.get(key) or {}).items():
+                getattr(CHARS, key).setdefault(k, v)
+        for owner, slots in (d.get("stores") or {}).items():
+            mine = CHARS.stores.setdefault(owner, {})
+            for k, v in slots.items():
+                if k not in mine or (v.get("t") or 0) > (mine[k].get("t") or 0):
+                    mine[k] = v
+        CHARS.changed = True
+    elif base == os.path.basename(DMG_FILE) and DMG is not None:
+        names = set()
+        for key in ("stats", "gstats", "ails", "acts"):
+            mine = getattr(DMG, key)
+            for name, places in (d.get(key) or {}).items():
+                names.add(name)
+                if name not in mine:
+                    mine[name] = places
+                elif isinstance(places, dict) and isinstance(mine[name], dict):
+                    for w, v in places.items():
+                        mine[name].setdefault(w, v)
+        for k, v in (d.get("sets") or {}).items():
+            DMG.sets.setdefault(k, v)
+        DMG.changed = True
+        n = len(names)
+    elif base == os.path.basename(SERVERS_FILE):
+        for k in ("names", "alias", "addr"):
+            mine = getattr(SERVERS, k)
+            for a, b in (d.get(k) or {}).items():
+                mine.setdefault(a, b)
+        for ip, v in (d.get("known") or {}).items():
+            if SERVERS.canon(ip) not in SERVERS.known:
+                SERVERS.known[SERVERS.canon(ip)] = v
+        SERVERS.changed = True
+        n = 0
+    elif base == os.path.basename(ACCOUNTS_FILE):
+        core.account_aids |= set(int(x) for x in d or [])
+    core.changed = True
+    return n
+
+
+def merge_record_copies(core, put_away=True):
+    """衝突コピー(md_state-PC名.json など)と「読めなかった記録」を、いまの記録へまとめる。まとめた写しは「まとめ済みの写し」へ移す(消さない)。
+    サーバーの対応を先に入れる(そのあとの IP のまとめ直しで、写しの「名前@IP」も付けかわる)。
+    戻り値: [{"file": 写しの名前, "chars": まとめたキャラの数} または {"file", "error"}]"""
+    names = [os.path.basename(p) for p in record_files()]
+    copies = store_guard.find_copies(DATA_HOME, names)
+    copies.sort(key=lambda x: (names.index(x[0]), x[1]))
+    out = []
+    if copies:
+        try:
+            records_backup()
+        except Exception as e:
+            print("[修復] バックアップを取れませんでした:", e)
+    for base, path in copies:
+        rel = os.path.relpath(path, DATA_HOME)
+        d, st = store_guard.read_json(path, tries=3, wait=0.5, aside_root=os.path.join(DATA_HOME, store_guard.MERGED_DIR, "読めない"))
+        if st != "ok":
+            out.append({"file": rel, "error": "読めません(OneDrive の同期が終わってから、もう一度押してください)"})
+            continue
+        try:
+            n = _merge_copy(core, base, d)
+        except Exception as e:
+            out.append({"file": rel, "error": repr(e)})
+            continue
+        if put_away:
+            try:
+                store_guard.put_away(path, DATA_HOME)
+            except OSError as e:
+                print("[修復] {} を片づけられませんでした(次の修復でもう一度まとめます。同じ中身なので増えません): {}".format(rel, e))
+        out.append({"file": rel, "chars": n})
+        print("[修復] 記録の写し {} をまとめました(キャラ {}人)".format(rel, n))
+    return out
+
+
+def storage_diag():
+    """記録の置き場所の調べ: OneDrive の中か・クラウドのみのファイル・衝突コピーなどの写し・この起動で書かないファイル。"""
+    files = record_files() + [LEDGER_FILE]
+    return {"onedrive": store_guard.onedrive_root(DATA_HOME),
+            "cloud_only": [os.path.basename(p) for p in files if os.path.exists(p) and store_guard.is_cloud_only(p)],
+            "copies": [os.path.relpath(p, DATA_HOME) for _, p in store_guard.find_copies(DATA_HOME, [os.path.basename(p) for p in files])],
+            "blocked": sorted(os.path.basename(p) for p in store_guard.BLOCKED)}
+
+
 def startup_diag():
-    """起動のしかたの調べ(画面の「修復」と動作ログ用): この exe・自動起動の行き先・別の場所で動いている exe。"""
+    """起動のしかたの調べ(画面の「修復」と動作ログ用): この exe・自動起動の行き先・別の場所で動いている exe・記録の置き場所。"""
     st = instance_check.startup_status()
     return {"version": VERSION, "exe": sys.executable if getattr(sys, "frozen", False) else os.path.abspath(__file__),
             "frozen": bool(getattr(sys, "frozen", False)), "data": DATA_HOME,
-            "startup": st, "others": instance_check.other_exes() if getattr(sys, "frozen", False) else []}
+            "startup": st, "others": instance_check.other_exes() if getattr(sys, "frozen", False) else [],
+            "storage": storage_diag()}
 
 
 def repair_split(core, fix_startup=True):
@@ -539,7 +669,9 @@ def repair_split(core, fix_startup=True):
     ① 同じワールドの IP をまとめ直す(ワールド名が同じ・マップサーバーの IP だった = 起動時と同じ PR #24 の処理)→ 記録を付けかえ
     ② 「名前」だけの古い記録を「名前@サーバー」へ(plan_plain_merge)
     ③ 自動起動が別の場所の exe を指していたら、いまの exe に直す(公開版の exe のときだけ)
+    ⓪ 衝突コピー・読めなかった記録(OneDrive などの中で動かしたとき)を、いまの記録へまとめる(merge_record_copies)
     呼ぶ側が lock を持つこと。保存は呼んだ側(save_after_repair)。"""
+    copies = merge_record_copies(core)
     before = len(SERVERS.known)
     cnt = [0]
     hook = SERVERS.on_merge
@@ -552,6 +684,7 @@ def repair_split(core, fix_startup=True):
     try:
         SERVERS.merge_by_name()
         SERVERS.merge_map_servers()
+        link_orphan_ips(core)
         recs = apply_server_alias(core) + cnt[0]
     finally:
         SERVERS.on_merge = hook
@@ -582,7 +715,7 @@ def repair_split(core, fix_startup=True):
     core.changed = True
     out = {"ok": True, "servers_before": before, "servers_after": len(SERVERS.known), "records": recs,
            "merged": [[o, n] for o, n in plan], "skipped": [[p, w] for p, w in skip],
-           "fixed_startup": fixed_startup, "diag": diag, "worlds": dict(SERVERS.names)}
+           "fixed_startup": fixed_startup, "diag": diag, "worlds": dict(SERVERS.names), "copies": copies}
     print("[修復] サーバー {}→{}・IP の付けかえ {}件・名前だけの記録のまとめ {}件・まとめなかった {}件・自動起動の直し {}".format(
         before, out["servers_after"], recs, len(plan), len(skip), "あり" if fixed_startup else "なし"))
     return out
@@ -608,9 +741,10 @@ ACCOUNTS_FILE = os.path.join(DATA_HOME, "accounts.json")
 
 def load_accounts(core):
     """自分のアカウントID(起動し直しても、すぐ自分のキャラを見分けられるように)。"""
+    d, st = store_guard.read_json(ACCOUNTS_FILE, tries=3)
     try:
-        with open(ACCOUNTS_FILE, "r", encoding="utf-8") as f:
-            core.account_aids |= set(int(x) for x in json.load(f))
+        if st == "ok":
+            core.account_aids |= set(int(x) for x in d)
     except Exception:
         pass
 
@@ -620,7 +754,7 @@ _ACC_LAST = [None]
 
 def save_accounts(core):
     text = json.dumps(sorted(core.account_aids))
-    if text == _ACC_LAST[0]:            # 変わっていなければ書かない(Google Drive の同期を増やさない)
+    if text == _ACC_LAST[0] or store_guard.blocked(ACCOUNTS_FILE):            # 変わっていなければ書かない(Google Drive の同期を増やさない)
         return
     try:
         with open(ACCOUNTS_FILE, "w", encoding="utf-8") as f:
@@ -650,12 +784,12 @@ def apply_nyar_fix(core):
 
 
 def load_state(core):
-    if os.path.exists(STATE_FILE):
+    d, st = store_guard.read_json(STATE_FILE)
+    if st == "ok":
         try:
-            with open(STATE_FILE, "r", encoding="utf-8") as f:
-                core.restore(json.load(f))
+            core.restore(d)
         except Exception as e:
-            print("記録ファイルが読めませんでした(新しく作ります):", e)
+            print("記録ファイルの中身が変です(新しく作ります):", e)
 
 
 def build_payload(core, history=100):
@@ -2009,7 +2143,14 @@ def _write_json(path, obj, indent=None):
 
 
 def _replace(tmp, path):
-    """一時ファイルを本物に置きかえる。Google Drive などが一瞬ファイルをつかんでいて断られたら、少し待って2回まで試し直す"""
+    """一時ファイルを本物に置きかえる。Google Drive などが一瞬ファイルをつかんでいて断られたら、少し待って2回まで試し直す。
+    起動時に読めず、よけることもできなかったファイル(store_guard.BLOCKED)は書かない(元の記録を空で上書きしない)"""
+    if store_guard.blocked(path):
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        return
     for i in range(3):
         try:
             os.replace(tmp, path)
@@ -2589,9 +2730,9 @@ def main():
         CHARS = char_core.CharCore(md=core, log=print)
         CHARS.id2name.update(load_item_fix())          # この PC で付けたアイテム名
         try:
-            if os.path.exists(CHAR_STATE_FILE):
-                with open(CHAR_STATE_FILE, "r", encoding="utf-8") as f:
-                    CHARS.restore(json.load(f))
+            d, st = store_guard.read_json(CHAR_STATE_FILE)
+            if st == "ok":
+                CHARS.restore(d)
             CHARS.claim_all()
         except Exception as e:
             print("[キャラ] 記録が読めませんでした(新しく作ります):", e)
@@ -2605,9 +2746,9 @@ def main():
         DMG = dmg_core.DmgCore(core, dmg_core.load_skill_names(resource("skill_names.json") or ""), log=print,
                                fix=SKFIX[0], efix=SKFIX[1], info=dmg_core.load_skill_info(resource("skill_info.json") or ""),
                                mobs=dmg_core.load_mob_info(resource("mob_info.json") or ""))
-        if os.path.exists(DMG_FILE):
-            with open(DMG_FILE, "r", encoding="utf-8") as f:
-                DMG.restore(json.load(f))
+        d, st = store_guard.read_json(DMG_FILE)
+        if st == "ok":
+            DMG.restore(d)
         print("被ダメの記録: スキル名 {}件 (手直し {}件) / モンスター {}件".format(len(DMG.skills), len(DMG.fix), len(DMG.mobs)))
         try:
             import ro_official
@@ -2719,7 +2860,10 @@ def main():
         PROBE = None
     global LEDGER
     try:
+        if store_guard.read_json(LEDGER_FILE)[1] in ("aside", "blocked"):      # 読めなければ、よけてから(上書きで消さない)
+            print("[家計簿] 読めなかったので新しく始めます")
         LEDGER = ledger_core.Ledger(LEDGER_FILE, chars=CHARS, md=core, log=print)
+        LEDGER.blocked = lambda: store_guard.blocked(LEDGER_FILE)
     except Exception as e:
         print("[家計簿] 使えません:", e)
         LEDGER = None
@@ -2793,6 +2937,11 @@ def main():
         print("[起動] 自動起動: {} / 別の場所で動いている exe: {}".format(
             ("なし" if not st["on"] else "この exe" if st["ok"] else "別の exe を指しています → " + (st["target"] or "読めません")),
             ", ".join(d["others"]) or "なし"))
+        sd = d["storage"]
+        print("[起動] 記録の置き場所: {} / クラウドのみ: {} / 衝突コピーなどの写し: {} / この起動で書かないファイル: {}".format(
+            "OneDrive の中(同期とぶつかると記録が読めない・衝突コピーができることがあります。OneDrive の外へフォルダごと移すのがおすすめ)"
+            if sd["onedrive"] else "OneDrive の外", ", ".join(sd["cloud_only"]) or "なし", ", ".join(sd["copies"]) or "なし",
+            ", ".join(sd["blocked"]) or "なし"))
     except Exception as e:
         print("[起動] 起動のしかたを調べられませんでした:", e)
     print("通信を読んでいます。ROでログイン・マップ移動するとCTが記録されます。")

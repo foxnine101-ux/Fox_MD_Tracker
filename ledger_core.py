@@ -81,6 +81,7 @@ class Ledger(object):
         self._zt = {}               # キャラ -> 最後に所持金が動いた時刻
         self._wsto = {}             # キャラ -> 最後に W倉庫の一覧を見た時刻(接続をまたいで覚える)
         self._dirty = False
+        self.blocked = lambda: False  # 起動時に読めず、よけられなかったとき True(元の家計簿を空で上書きしない。md_tracker が入れる)
         self._saved = 0.0
         self._diag = {}
         self._nlog = 0
@@ -103,7 +104,7 @@ class Ledger(object):
 
     def save(self, force=False):
         with self.lock:
-            if not self._dirty or (not force and time.time() - self._saved < 20):
+            if not self._dirty or (not force and time.time() - self._saved < 20) or self.blocked():
                 return
             cut = time.time() - KEEP_DAYS * 86400
             self.rows = [r for r in self.rows if r["t"] >= cut][-KEEP_ROWS:]

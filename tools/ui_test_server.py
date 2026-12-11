@@ -153,7 +153,13 @@ if a.data:      # サーバー(ワールド)と画面の設定も写しを読む
         _sc = os.path.join(a.data, os.path.basename(_f))
         if os.path.exists(_sc):
             shutil.copy(_sc, _f)
+    import store_guard      # 衝突コピー・読めなかった記録の写しも(修復がまとめる対象)
+    for _b, _p in store_guard.find_copies(a.data, [os.path.basename(x) for x in mt.record_files()]):
+        _dst = os.path.join(T, os.path.relpath(_p, a.data))
+        os.makedirs(os.path.dirname(_dst), exist_ok=True)
+        shutil.copy(_p, _dst)
     mt.load_servers()
+mt.DATA_HOME = T        # 修復のバックアップ・写しの片づけも一時フォルダで(リポジトリに作らない)
 core.qual = mt.SERVERS.qualify
 mt.SERVERS.on_merge = lambda old, new: mt.merge_server_records(core, old, new)
 mt.start_live_server(core, threading.Lock(), {})
