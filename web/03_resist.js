@@ -469,15 +469,39 @@ function rzBest(W) {
   const [k, v] = Object.entries(W).sort((a, b) => b[1][2] - a[1][2])[0], [who, skill] = k.split("|"), [kd, el, tip] = rowKind(skill, v);
   return `1位 ${esc(skill)} ${kindTag(kd, tip)}${eleTag(el)} <span class="muted">${esc(who)}</span>${mobTag(who)} <b>${fmtN(v[2])}</b>`;
 }
+// 実測ベースの必要耐性: 受けたダメージの記録(属性は技から引いた値)を属性ごと・種類ごとの割合にする。シートの鎧・肩の属性と並べて見比べる。
+// 注意: 記録は軽減後のダメージ(そのとき着ていた装備で減った後)なので、割合は「危なさ」の目安。記録が少ないうちは参考程度
+function rzNeedHtml(W, E) {
+  const B = rzBreakdown(W), hits = Object.values(W).reduce((a, v) => a + v[0], 0);
+  if (!B.rows.length || !B.total) return "";
+  const elKey = (e) => Object.keys(EL_CLS).find((k) => String(e).startsWith(k)) || "";
+  const byE = {}, byK = {};
+  for (const x of B.rows) {
+    const e = byE[x.ele] = byE[x.ele] || { sum: 0, max: 0, n: 0, boss: 0 };
+    e.sum += x.sum; e.max = Math.max(e.max, x.max); e.n += x.n; if (x.boss) e.boss += x.sum;
+    byK[x.kind] = (byK[x.kind] || 0) + x.sum;
+  }
+  const els = Object.entries(byE).sort((a, b) => b[1].sum - a[1].sum);
+  const sheet = new Set(E ? E.phases.flatMap((p) => [p.armor, p.shoulder]).filter(Boolean).flatMap((s) => String(s).split(/\s*(?:\/|／|・|\+|＋|、|,)\s*/).map(elKey)).filter(Boolean) : []);
+  const pct = (v) => Math.round(v / B.total * 100);
+  const few = hits < 5 ? "ほぼ記録なし。まだ判断できません" : hits < 30 ? "記録が少ないので参考程度" : "";
+  let h = `<div class="rz-m"><b>実測ベースの必要耐性</b>（受けたダメージの記録${fmtN(hits)}回ぶん）${few ? ` <span class="rz-conf c-低">${few}</span>` : ""}</div>`;
+  h += `<table class="dm-t"><thead><tr><th class="l">属性</th><th title="この場所で受けた合計ダメージのうちの割合">割合</th><th>最大</th><th>回数</th>${E ? `<th class="l">シート</th>` : ""}</tr></thead><tbody>` + els.map(([e, x]) => {
+    const k = elKey(e), mark = !E ? "" : !sheet.size ? "" : k && sheet.has(k) ? `<span class="muted">鎧・肩にあり</span>` : pct(x.sum) >= 20 && k !== "無" ? `<b style="color:#c92a2a">シートに無い</b>` : "";
+    return `<tr><td class="l">${e === "不明" ? '<span class="muted">不明</span>' : eleTag(e)}</td><td>${pct(x.sum)}%</td><td class="dm-max">${fmtN(x.max)}</td><td>${fmtN(Math.round(x.n))}</td>${E ? `<td class="l">${mark}</td>` : ""}</tr>`;
+  }).join("") + `</tbody></table>`;
+  h += `<div class="rz-m">種類: ${Object.entries(byK).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${esc(k)} ${pct(v)}%`).join(" ／ ")}</div>`;
+  return h;
+}
 function resistListHtml() { return `<h2 style="margin-top:8px">MD・場所ごとの耐性と受けた攻撃</h2><p><input class="rz-q" id="rzq" placeholder="MD名・マップ名で検索" value="${esc(RZ.q)}"></p><div class="muted" style="margin:0 2px 8px">全キャラ・全装備ぶんの記録です。各場所の1位を出していて、開くと上位10。いない場所を調べるときの参考にどうぞ。</div><div id="rzall"></div>`; }
 function resistListInit() {
   const { byE, loose } = rzListData();
-  const after = (E) => byE.has(E.name) ? `<div class="rz-m"><b>実際に受けた攻撃</b></div><details><summary>${rzBest(byE.get(E.name))}</summary>${rzTopTable(byE.get(E.name), 10)}</details>` : "";
+  const after = (E) => byE.has(E.name) ? rzNeedHtml(byE.get(E.name), E) + `<div class="rz-m"><b>実際に受けた攻撃</b></div><details><summary>${rzBest(byE.get(E.name))}</summary>${rzTopTable(byE.get(E.name), 10)}</details>` : "";
   const drawAll = () => {
     const q = rnorm(RZ.q);
     let h = RZ.entries.filter((E) => !q || rnorm(E.name + E.keys.join()).includes(q)).map((E) => resistCard(E, { after: after(E) })).join("");
     const L = Object.keys(loose).filter((w) => !q || rnorm(dmgPlace(w) + w).includes(q)).sort((a, b) => dmgPlace(a).localeCompare(dmgPlace(b), "ja"));
-    if (L.length) h += `<h3 style="margin:14px 2px 6px">シートにない場所（フィールドなど）</h3><div class="panel">${L.map((w) => `<details style="margin:4px 0"><summary><b>${esc(dmgPlace(w))}</b>　${rzBest(loose[w])}</summary>${rzTopTable(loose[w], 10)}</details>`).join("")}</div>`;
+    if (L.length) h += `<h3 style="margin:14px 2px 6px">シートにない場所（フィールドなど）</h3><div class="panel">${L.map((w) => `<details style="margin:4px 0"><summary><b>${esc(dmgPlace(w))}</b>　${rzBest(loose[w])}</summary>${rzNeedHtml(loose[w], null)}${rzTopTable(loose[w], 10)}</details>`).join("")}</div>`;
     $("#rzall").innerHTML = h || `<div class="rz-out">その名前の場所はありません。</div>`;
   };
   drawAll();
