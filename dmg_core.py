@@ -1210,6 +1210,11 @@ class DmgCore(object):
                     p = self.pos.get(aid)
                     self._emit("mob", key, {"cls": struct.unpack_from("<H", pkt, 23)[0], "name": shown_name(nm or ""),
                                             "x": p[2] if p else None, "y": p[3] if p else None})
+        elif pkt[4] == 6 and key is not None and self.on_event is not None and len(pkt) >= 25:
+            # ワープ・ギミックの NPC(種類 6): 古城の答え合わせ用に、名前・座標を道のり記録へ(loc_core が @ のマップでだけ・1マップ1回に絞る)。プレイヤー(0)は渡さない
+            p = self.pos.get(aid)
+            self._emit("npc", key, {"cls": struct.unpack_from("<H", pkt, 23)[0], "name": shown_name(self.names.get(aid) or ""),
+                                    "x": p[2] if p else None, "y": p[3] if p else None, "op": "{:04X}".format(op)})
 
     def _gear_set(self, name, now):
         """いまの装備のまとめを、同じものは同じIDにして覚える。わからなければ ""。"""

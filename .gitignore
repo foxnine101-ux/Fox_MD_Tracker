@@ -80,3 +80,6 @@ MDマップ.db.salvage
 
 # wrangler の作業用(Cloudflare のアカウント情報のキャッシュ)
 .wrangler/
+
+# 試験用の作り物の見本(キャラ名 Sample_Char・本物の記録ではない)だけは入れる
+!tools/sample_data/loc_sample.jsonl

@@ -32,7 +32,8 @@ BOX = (-100, -20, 70, 40)   # ボタン列から見た、毎回取る範囲
 BTN_OK = 0.6                # ボタン列の一致度がこれ以上なら見つかった
 STEP = 0.3                  # 読む間隔(秒)
 NG_STREAK = 3               # 止まっているのに本当の座標と違う読みが、これだけ続いたら「読み違い」
-SAMPLES_MAX = 300           # 画面の見本を残す上限(フォルダの中の数)
+SAMPLES_MAX = 300           # 画面の見本を残す上限(**1日あたり**。2026-12-13 まではフォルダ全体で数えていて、300 たまると二度と残らなかった)
+BS_EVERY = 10.0             # ボタン照合のスコアを測り直す間隔(秒。切り抜きの中でだけ探すので軽い)
 
 
 # ---------------- 見本 ----------------
@@ -205,6 +206,36 @@ def client_rect(h):
     return p.x, p.y, p.x + r.right, p.y + r.bottom
 
 
+def dpi_info(h):
+    """ゲームの窓の拡大率の見立て: {"dpi": 窓のあるモニターの実効 DPI(96 = 100%), "scale": %, "wdpi": 窓そのものの DPI}。
+    wdpi が 96 のままで dpi が大きいときは、ゲームが拡大に対応していない(Windows が引き伸ばして映している)ので、取った画面の大きさが本当の画素と違う。
+    分からない項目は入れない。"""
+    out = {}
+    try:
+        ctypes, W, u32, _ = _win()
+        try:
+            out["wdpi"] = int(u32.GetDpiForWindow(h))
+        except Exception:
+            pass
+        try:
+            mon = u32.MonitorFromWindow(h, 2)
+            dx, dy = W.UINT(), W.UINT()
+            if ctypes.windll.shcore.GetDpiForMonitor(mon, 0, ctypes.byref(dx), ctypes.byref(dy)) == 0:
+                out["dpi"] = int(dx.value)
+        except Exception:
+            pass
+        if "dpi" not in out:
+            try:
+                out["dpi"] = int(u32.GetDpiForSystem())
+            except Exception:
+                pass
+        if out.get("dpi"):
+            out["scale"] = int(round(out["dpi"] * 100 / 96.0))
+    except Exception:
+        pass
+    return out
+
+
 def grab(h, box=None):
     from PIL import ImageGrab
     x0, y0, x1, y1 = client_rect(h)
@@ -227,6 +258,8 @@ class ScreenLoc(object):
                    "n": 0, "ok": 0, "ng": 0, "moving": 0, "nojudge": 0, "unread": 0, "jumps": 0, "saved": 0, "t": 0}
         self._saved_keys = set()
         self._thread = None
+        self._bs = 0.0                      # 最近のボタン照合のスコア(道のり記録の scr にも付ける)
+        self._env_key = None
 
     def status(self):
         return dict(self.st)
@@ -242,6 +275,25 @@ class ScreenLoc(object):
             self.st.update(state=state, msg=msg)
             if msg:
                 self.log("[画面の座標] " + msg)
+
+    def _publish_env(self, h, btn, why, only_if_changed=False):
+        """窓の大きさ・Windows の拡大率・ボタンの位置とスコアを、道のり記録に教える(loc_core が @ のマップの中でだけ書く)。"""
+        try:
+            x0, y0, x1, y1 = client_rect(h)
+            env = {"cw": x1 - x0, "ch": y1 - y0, "btn": list(btn) if btn else None, "bs": round(self._bs, 3)}
+            env.update(dpi_info(h))
+            key = (env["cw"], env["ch"], env.get("dpi"), env.get("wdpi"), tuple(env["btn"]) if env["btn"] else None)
+            if only_if_changed and key == self._env_key:
+                return
+            self._env_key = key
+            env["why"] = why
+            self.loc.set_env(env)
+        except Exception:
+            pass
+
+    def _bsx(self, m):
+        """道のり記録の scr に付けるボタン照合のスコア(@ のマップの行だけ。ほかのマップの行は今までのまま)。"""
+        return {"bs": round(self._bs, 3)} if "@" in (m or "") and self._bs else {}
 
     def _truths(self):
         out = []
@@ -261,13 +313,15 @@ class ScreenLoc(object):
         self._saved_keys.add(k)
         try:
             os.makedirs(self.folder, exist_ok=True)
-            have = [f for f in os.listdir(self.folder) if f.endswith(".png")]
+            today = time.strftime("%m%d")
+            have = [f for f in os.listdir(self.folder) if f.endswith(".png") and f[:-4].rsplit("_", 1)[-1][:4] == today]      # 数えるのはきょう残した分だけ(ファイル名の最後が 月日時分秒)
             if len(have) >= SAMPLES_MAX:
                 return
             fn = "{}_{}_{}_{}.png".format(truth[1], truth[2], why, time.strftime("%m%d%H%M%S"))
             img.save(os.path.join(self.folder, fn))
             with open(os.path.join(self.folder, "labels.txt"), "a", encoding="utf-8") as f:
-                f.write("{} {} {}   # {} 読み={} マップ={}\n".format(fn, truth[1], truth[2], why, read_xy, truth[0]))
+                # 古城側の build_digits.py は「ファイル名 x y」の3つだけを読む(行の途中の # は読めず壊れる)ので、説明は # で始まる別の行に書く
+                f.write("# {} 読み={} マップ={}\n{} {} {}\n".format(why, read_xy, truth[0], fn, truth[1], truth[2]))
             self.st["saved"] += 1
         except OSError:
             pass
@@ -281,7 +335,7 @@ class ScreenLoc(object):
         except Exception:
             pass
         h = btn = last = prev = None
-        t_last = 0.0
+        t_last = t_bs = 0.0
         fails = 0
         ng_run = [None, 0]
         while True:
@@ -317,15 +371,23 @@ class ScreenLoc(object):
                         time.sleep(1)
                         continue
                     btn = pos
+                    self._bs = sc
                     self._set("run", "")
                     self.log("[画面の座標] 座標の場所を見つけました: {} 一致度 {:.3f}".format(btn, sc))
+                    self._publish_env(h, btn, "find")
                 bx, by = btn
                 small = grab(h, (bx + BOX[0], by + BOX[1], bx + BOX[2], by + BOX[3]))
                 arr = np.asarray(small)
                 r = read(self.model, arr)
-                if r is None and find_btn(self.model, arr)[0] < BTN_OK:
-                    btn = None          # 窓の大きさが変わったなど。探し直す
-                    continue
+                if time.time() - t_bs >= BS_EVERY or r is None:      # ボタン照合のスコア(古城の答え合わせ用に、読み取りの環境として残す)
+                    t_bs = time.time()
+                    self._bs = find_btn(self.model, arr)[0]
+                    self.st["bs"] = round(self._bs, 3)
+                    if r is None and self._bs < BTN_OK:
+                        self._publish_env(h, btn, "lost")
+                        btn = None          # 窓の大きさが変わったなど。探し直す
+                        continue
+                    self._publish_env(h, btn, "resize", only_if_changed=True)
             except Exception as e:
                 self._set("error", "画面を取れません: {}".format(e))
                 h = btn = None
@@ -355,7 +417,7 @@ class ScreenLoc(object):
             if res == "ng":
                 ng_run = [(x, y), ng_run[1] + 1] if ng_run[0] == (x, y) else [(x, y), 1]
                 if ng_run[1] == NG_STREAK:
-                    self.loc.note("scr", tr[0], tr[5], read=[x, y], q=q, truth=[tr[1], tr[2]], ok=0)
+                    self.loc.note("scr", tr[0], tr[5], read=[x, y], q=q, truth=[tr[1], tr[2]], ok=0, **self._bsx(tr[0]))
                     self._save(small, tr, (x, y), "ng")
             else:
                 ng_run = [None, 0]
@@ -370,7 +432,7 @@ class ScreenLoc(object):
                     self.st["jumps"] += 1
                     self.loc.note("sjump", tr[0] if tr else "", tr[5] if tr else None, frm=list(last), to=[x, y], dt=round(dt, 2), fails=fails)
                 self.loc.note("scr", tr[0] if tr else "", tr[5] if tr else None, read=[x, y], q=q,
-                              truth=[tr[1], tr[2]] if tr else None, ok=(1 if res == "ok" else 0) if res else None)
+                              truth=[tr[1], tr[2]] if tr else None, ok=(1 if res == "ok" else 0) if res else None, **self._bsx(tr[0] if tr else ""))
                 last = (x, y)
                 t_last = now
                 fails = 0

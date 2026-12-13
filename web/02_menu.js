@@ -145,7 +145,7 @@ function renderGrid(groups, chars, now) {
   let cols = groups;
   if (ONLY_OK) cols = groups.filter((G) => chars.some((c) => { const e = endOf(c, G); return e !== null && e <= now; }));
   let h = `<div class="opts"><label><input type="checkbox" id="onlyok" ${ONLY_OK ? "checked" : ""}> 行けるMDがある列だけ</label>${hiddenBtn}
-    <span>● 行ける ／ 数字 = あと何時間でまた行けるか ／ ー = 記録なし</span></div>`;
+    <span>● 行ける ／ 数字 = あと何時間でまた行けるか ／ ー = 記録なし ／ 「入」= 最後に入った日時</span></div>`;
   h += `<div class="panel tablewrap"><table><thead><tr><th class="char">キャラ${zenySum(chars)}</th>`;
   loadResistSheet();
   const canGo = new Map(cols.map((G) => [G.name, G.role === "md" || !!resistFind(RZ.entries, G.name)]));
@@ -158,11 +158,12 @@ function renderGrid(groups, chars, now) {
     h += `<tr data-char="${esc(c)}" class="${live.has(c) ? "live" : ""}"><td class="char ${SEL.chars.has(c) ? "sel" : ""}" title="${esc(cn(c))}${live.has(c) ? "（いまログイン中）" : ""}（クリックでキャラ詳細。⋮⋮ をつかんで上下に動かすと並び替え。右クリックで隠す。Ctrl/Shift+クリックで複数選択）"><span class="grip">⋮⋮</span>${esc(cn(c))}${carryChip(c)}<span class="ch-sub">${esc(charLvText(c))}${zenyHtml(c)}${jobChip(charJob(c))}</span></td>`;
     cols.forEach((G, i) => {
       const e = endOf(c, G), ci = `data-ci="${i}"`;
-      if (e === null) h += `<td class="cell none" ${ci}>ー</td>`;
-      else if (e <= now) h += `<td class="cell okc" ${ci}>●</td>`;
+      const tin = G.role === "md" ? krLastIn(c, G) : 0, inTxt = tin ? `<span class="when" title="最後にこのMDに入った日時（入場の履歴と、入場制限のクエストを受けた瞬間の新しいほう）">入 ${when(tin)}</span>` : "";   // 回廊タブのまとめと同じ入場日時(PR #17)
+      if (e === null) h += `<td class="cell none" ${ci}>ー${inTxt}</td>`;
+      else if (e <= now) h += `<td class="cell okc" ${ci}>●${inTxt}</td>`;
       else {
         const r = e - now;
-        h += `<td class="cell ${r < 3 * 3600 ? "soon" : "wait"}" ${ci}>${remain(r)}<span class="when">${when(e)}</span></td>`;
+        h += `<td class="cell ${r < 3 * 3600 ? "soon" : "wait"}" ${ci}>${remain(r)}<span class="when">${when(e)}</span>${inTxt}</td>`;
       }
     });
     h += `</tr>`;

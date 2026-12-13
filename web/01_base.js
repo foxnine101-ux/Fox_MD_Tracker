@@ -306,6 +306,18 @@ function makeSortable(box, rowSel, names, onDone = saveCharOrder, axis = "y", on
   });
 }
 
+// 名前の比べ方: 空白・記号を外して、どちらかがもう片方を含めば同じ MD とみる(入場履歴の名前とクエスト名の書き方が少し違うため)
+const krKey = (s) => String(s || "").replace(/[\s　・:：()（）「」\[\]【】]/g, "");
+function krSameMd(a, b) { const x = krKey(a), y = krKey(b); return !!x && !!y && (x.includes(y) || y.includes(x)); }
+// 最後にその MD に入った日時: 入場の履歴と、入場制限のクエストを受けた瞬間(entered)の新しいほう。0 = 分からない
+function krLastIn(c, G) {
+  let t = 0;
+  for (const h of DATA.history || []) if (h.char === c && (h.t || 0) > t && krSameMd(h.md, G.name)) t = h.t;
+  const en = (DATA.chars[c] || {}).entered || {};
+  for (const id of G.qids) if ((en[id] || 0) > t) t = en[id];
+  return t;
+}
+
 // キャラ c の グループ G の「また入れる時刻」(秒)。記録なし=null
 function endOf(c, G) {
   const q = (DATA.chars[c] || {}).quests || {};

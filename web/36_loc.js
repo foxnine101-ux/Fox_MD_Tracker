@@ -2,8 +2,8 @@
 // 画面のミニマップ下の座標の読み取り(screen_loc.py・深淵の古城の現在地ツールを移したもの)の試験。
 // 設定は SETTINGS.locRec("md" = MD の中だけ・初期 / "all" = どこでも / "off")と SETTINGS.locScreen(画面の座標を読む。初期はオフ)。
 // 中身は /api/loc を、このタブを開いている間だけ2秒おきに読む。
-let LOC_DATA = null, LOC_POLL = 0;
-const LOC_EV = { enter: "MDに入った", map: "マップ移動", walk: "歩き", stop: "止まった", hit: "被ダメ", ail: "状態異常", mob: "モンスター", scr: "画面の読み", sjump: "画面で移動を判定" };
+let LOC_DATA = null, LOC_POLL = 0, LOC_SHARE_MSG = "";
+const LOC_EV = { enter: "MDに入った", map: "マップ移動", walk: "歩き", stop: "止まった", hit: "被ダメ", ail: "状態異常", mob: "モンスター", npc: "ワープ・ギミックNPC", item: "アイテム", env: "画面の環境", scr: "画面の読み", sjump: "画面で移動を判定" };
 const LOC_STATE = { off: "オフ", run: "読み取り中", nowin: "ゲームの窓が見つかりません", nobtn: "座標が見つかりません（ミニマップを開いてください）", error: "エラー" };
 function locPct(a, b) { return b ? Math.round(a * 1000 / b) / 10 + "%" : "-"; }
 function locSize(n) { return n >= 1048576 ? (n / 1048576).toFixed(1) + "MB" : Math.ceil(n / 1024) + "KB"; }
@@ -29,6 +29,8 @@ function locHtml(d) {
       <div style="margin:6px 0">${[["md", "MD の中だけ"], ["all", "どこでも"], ["off", "記録しない"]].map(([k, l]) => `<label style="margin-right:14px"><input type="radio" name="locrec" value="${k}" ${mode === k ? "checked" : ""}> ${l}</label>`).join("")}</div>
       <div class="muted">今日の記録: ${today}　/ ファイル ${fmtN(d.files || 0)}個・${locSize(d.size || 0)}${d.err ? `　<span style="color:#e66">書けません: ${esc(d.err)}</span>` : ""}</div>
       <div class="muted" style="font-size:12px">${esc(d.folder || "")}</div>
+      <div class="muted" style="margin-top:6px">MD の中（マップ名に @ がある所）では、ワープ・ギミックNPC・アイテムの拾う/使う・窓の大きさと拡大率・ボタン照合のスコアも残ります（深淵の古城の答え合わせ用）。</div>
+      <div style="margin-top:8px"><button class="ghost" id="locShare">キャラ名を抜いた共有用の写しを作る</button> <label class="muted"><input type="checkbox" id="locShareImg"> 画面の見本（170×60の切り抜き）も入れる</label> <span id="locShareMsg" class="muted">${esc(LOC_SHARE_MSG)}</span></div>
     </div>
     <div class="panel" style="padding:10px 14px;margin-top:10px;max-width:820px">
       <label><input type="checkbox" id="locScr" ${SETTINGS.locScreen ? "checked" : ""}> <b>画面の座標も読む（試験）</b></label>
@@ -44,6 +46,14 @@ function renderLoc() {
     v.innerHTML = locHtml(LOC_DATA);
     v.querySelectorAll("input[name=locrec]").forEach((r) => r.onchange = () => { SETTINGS.locRec = r.value; saveSettings(); });
     const c = document.getElementById("locScr"); if (c) c.onchange = () => { SETTINGS.locScreen = c.checked; saveSettings(); };
+    const sb = document.getElementById("locShare");
+    if (sb) sb.onclick = async () => {
+      const msg = document.getElementById("locShareMsg"); LOC_SHARE_MSG = msg.textContent = "作っています…";
+      try {
+        const r = await fetch("/api/loc-share", { method: "POST", body: JSON.stringify({ images: document.getElementById("locShareImg").checked }) }).then((x) => x.json());
+        LOC_SHARE_MSG = msg.textContent = r.err ? "作れませんでした: " + r.err : `できました（${fmtN(r.rows)}行・キャラ${r.chars}人を p1.. に置きかえ）→ ${r.dst}`;
+      } catch (e) { LOC_SHARE_MSG = msg.textContent = "作れませんでした: " + e.message; }
+    };
   }
   if (!LOC_POLL) LOC_POLL = setInterval(async () => {
     if (TAB !== "loc") { clearInterval(LOC_POLL); LOC_POLL = 0; LOC_DATA = null; return; }      // 別のタブへ移った

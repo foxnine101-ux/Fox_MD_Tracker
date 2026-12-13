@@ -226,6 +226,7 @@ class MDCore(object):
         self.conn = {}          # 接続 -> {"aid":, "name":, "pending": [...], "map":, "md":}
         self.next_map = {}      # "IP:ポート"(マップサーバーの行き先) -> (マップ名, 時刻)。新しい接続はマップ名を教わらないので引き継ぐ
         self.history = []       # MD入場の記録
+        self.md_auto = {}       # マップの後ろの部分(「@never」) -> MD の名前。02CD(MD の名前)が空で届く MD(ネバーエンドタワーなど)を、入場制限のクエスト名から決めて覚えたもの
         self._unk_logged = set()    # 名前の表に無いクエストを動作ログに出した番号(1回ずつ)
         self.quest_meta = {}    # qid -> {"title":, "span": 最大の残り秒}
         self.changed = False
@@ -440,6 +441,7 @@ class MDCore(object):
             "char_info": self.char_info,
             "account_aids": sorted(self.account_aids),
             "acc_pruned": self.acc_pruned,
+            "md_auto": self.md_auto,
         }
 
     def restore(self, data):
@@ -452,6 +454,7 @@ class MDCore(object):
         self.history = data.get("history", [])
         self.gid_name = {int(k): v for k, v in data.get("gid_name", {}).items()}
         self.acc_pruned = bool(data.get("acc_pruned")) or self.acc_pruned
+        self.md_auto = {k: v for k, v in (data.get("md_auto") or {}).items() if isinstance(k, str) and isinstance(v, str) and v}
         self.char_ports |= set(data.get("char_ports", [])) & CHAR_PORTS_DEFAULT     # 前の版が読み違いで覚えたポート(6900・5121 など)は使わない
         self.char_info = data.get("char_info", {})
         self.account_aids |= set(data.get("account_aids", []))   # ゲーム中に起動し直しても自分を見分けられるように
@@ -503,8 +506,29 @@ class MDCore(object):
                 continue
             t = c.get("map_t", 0)
             if n not in out or t >= out[n]["t"]:
-                out[n] = {"map": m, "md": c.get("md", "") if "@" in m else "", "t": int(t)}
+                out[n] = {"map": m, "md": self.md_name(c) if "@" in m else "", "t": int(t)}
         return out
+
+    def md_name(self, c):
+        """接続 c の「いまいる MD の名前」。通信(02CD)で届いた名前を使い、空のとき(ネバーエンドタワーなど)は自動で決める:
+        ① 入って少しのあいだ(クエスト一覧が届いたあと)なら「…入場時間制限」のクエスト名 → マップの後ろの部分(@never)に覚える(`md_auto`・保存する)
+        ② 覚えていればそれ。どちらも無ければ空(耐性タブの「判定キーに〇〇を書き足してね」はこのときだけ)。
+        マップ名の頭(写しの番号 0oy1)は入るたびに変わるので、覚えるのは「@」から後ろだけ。"""
+        m = c.get("map") or ""
+        if "@" not in m:
+            return ""
+        if c.get("md"):
+            return c["md"]
+        sfx = "@" + m.split("@", 1)[1]
+        name = c.get("name")
+        if name:
+            import map_db       # 遅く読む(map_db は sqlite などを読み込むので、使うときだけ)
+            hint = map_db.quest_hint(self, name, since_min=(c.get("map_t") or 0) - 20)
+            if hint and self.md_auto.get(sfx) != hint:
+                self.md_auto[sfx] = hint
+                self.log("[MD] {}: MD の名前が空なので、入場制限のクエストから「{}」(マップ {})にします".format(name, hint, sfx))
+                self.changed = True
+        return self.md_auto.get(sfx, "")
 
     def keep_no_ct(self, qid):
         """期限なしでも覚えるクエスト(ニャル様・イベント)"""
@@ -1141,11 +1165,16 @@ class MDCore(object):
                 ch["quests"][qid] = {"end": int(end), "since": int(ref), "entered": int(ref)}   # entered = 受けた瞬間を見た(MD なら入場した日時)
                 self.log("[MD] {}: {} → {}".format(name, self.title(qid), _fmt(end)))
                 if "入場時間制限" in self.title(qid):      # 入場の記録のあとに届いた入場制限で、直前(60秒以内)の入場の MD の名前を見直す
+                    for cc in list(self.conn.values()):
+                        if cc.get("name") == name:
+                            self.md_name(cc)      # 名前が空の MD(ネバーエンドタワーなど)は、いまのクエストから名前を決めて覚える
                     for h in reversed(self.history):
                         if now - h.get("t", 0) > 60:
                             break
                         if h.get("char") == name and "@" in (h.get("map") or ""):
                             h["md"] = self._md_by_quest(ch, name, h.get("md") or "", h.get("t") or now)
+                            if not h["md"]:
+                                h["md"] = self.md_auto.get("@" + h["map"].split("@", 1)[1], "")
         elif kind == "del":
             qid, now = item[1], item[2]
             if "NLWD" in self.title(qid):
@@ -1168,6 +1197,8 @@ class MDCore(object):
                 if cc["name"] == name and cc["md"] and cc.get("md_t", 0) >= best:      # いちばん新しく MD の名前を受けた接続のものを使う(古い接続の名前を拾わない)
                     conn_md, best = cc["md"], cc.get("md_t", 0)
             conn_md = self._md_by_quest(ch, name, conn_md, now)
+            if not conn_md:
+                conn_md = self.md_auto.get("@" + m.split("@", 1)[1], "")      # 名前が空で届く MD は、前に覚えた名前(入場制限のクエストから決めたもの)
             self.history.append({"char": name, "map": m, "md": conn_md, "t": int(now)})
             del self.history[:-HISTORY_MAX]
             self.log("[MD] {} がMDに入りました: {}".format(name, m))
