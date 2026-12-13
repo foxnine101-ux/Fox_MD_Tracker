@@ -1208,8 +1208,10 @@ class CharCore(object):
         elif op == 0x07FA and len(pkt) >= 8:             # 持ち物から消えた [理由2][番号2][個数2]。装備が消えたなら、倉庫などに入れた(持ったままではなくなった)
             reason, idx, amt = struct.unpack_from("<HHH", pkt, 2)
             now07 = time.time()
-            last = getattr(self, "_last07", None)
-            self._last07 = (idx, reason, now07)
+            if getattr(self, "_last07", None) is None:
+                self._last07 = {}
+            last = self._last07.get(getattr(self, "_key", None))
+            self._last07[getattr(self, "_key", None)] = (idx, reason, now07)
             if last and last[:2] == (idx, reason) and now07 - last[2] < 0.8:      # 通常の読み取りと拾い直しの二重取り
                 return
             self._diag07 = getattr(self, "_diag07", 0) + 1

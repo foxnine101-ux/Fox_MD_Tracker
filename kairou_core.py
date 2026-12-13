@@ -111,6 +111,8 @@ class Kairou(object):
             err = "つながりませんでした({})".format(getattr(e, "reason", e))
         except ValueError as e:
             err = "返事を読めませんでした({})".format(e)
+        except Exception as e:          # 返事が途中で切れた(IncompleteRead)など。ここで抜けると「取得中」のまま固まる
+            err = "返事を受け取れませんでした({})".format(e)
         with self.lock:
             self.fetching = False
             self.d["t"] = int(time.time())

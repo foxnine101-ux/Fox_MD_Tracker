@@ -1112,6 +1112,7 @@ def save_servers():
     try:
         _write_json(SERVERS_FILE, SERVERS.snapshot(), indent=1)
     except Exception as e:
+        SERVERS.changed = True      # 次の回でもう一度書く
         print("[サーバー] 保存できませんでした:", e)
 
 
@@ -1480,6 +1481,7 @@ def start_live_server(core, lock, cfg):
             if path == "/api/license" and self._local_only():
                 return self._send(200, json.dumps(LIC.status() if LIC else {"state": "off"}, ensure_ascii=False), "application/json; charset=utf-8")
             if path == "/api/data":
+                settings = self._settings()
                 with lock:
                     data = build_payload(core, history=300)
                     if DMG is not None:
@@ -1505,8 +1507,8 @@ def start_live_server(core, lock, cfg):
                     if DMG is not None:
                         data["skill_names"] = {k: DMG.skill_name(int(k)) for ch in (CHARS.chars.values() if CHARS is not None else [])
                                                for k in (ch.get("skills") or {})}   # 覚えているスキルの名前
-                return self._send(200, json.dumps({"data": data, "settings": self._settings()}, ensure_ascii=False),
-                                  "application/json; charset=utf-8")
+                    body = json.dumps({"data": data, "settings": settings}, ensure_ascii=False)      # 記録の辞書をそのまま持っているので、ロックの中で文字にする
+                return self._send(200, body, "application/json; charset=utf-8")
             if path.startswith("/ratorio/"):          # 計算機(ROラトリオHub)のファイル
                 rest, cache, pre = path[len("/ratorio/"):], "no-store", "/ratorio/"
                 if rest.startswith("v-"):             # /ratorio/v-<取り込んだ版>/… は中身が変わらない → ブラウザに覚えさせる(計算係の起動が、2回目から速くなる)
@@ -1554,7 +1556,8 @@ def start_live_server(core, lock, cfg):
             if path == "/api/inv" and self._local_only():          # インベントリ(持ち物と倉庫)。タブを開いたときだけ読む
                 with lock:
                     out = CHARS.inv_view() if CHARS is not None else {"chars": {}, "stores": {}, "names": {}}
-                return self._send(200, json.dumps(out, ensure_ascii=False), "application/json; charset=utf-8")
+                    body = json.dumps(out, ensure_ascii=False)
+                return self._send(200, body, "application/json; charset=utf-8")
             if path == "/api/wh-prices" and self._local_only():   # 倉庫整理: 30日の代表値(身内の共有相場と、自分で取った相場)と、少しずつ取りにいく状況。通信はしない
                 out = {"shared": SHARED.s30() if SHARED is not None else {}, "own": MARKET.s30() if MARKET is not None else {},
                        "push": {"on": _view_flag("mkPush"), "n": SHARED.pushed if SHARED is not None else 0, "err": SHARED.push_err if SHARED is not None else "",
@@ -2566,6 +2569,7 @@ def save_dmg():
         if DMG.raw:
             _write_json(DMG_RAW_FILE, DMG.raw_snapshot(), indent=1)
     except Exception as e:
+        DMG.changed = True          # 次の回でもう一度書く
         print("[被ダメ] 保存に失敗:", e)
 
 

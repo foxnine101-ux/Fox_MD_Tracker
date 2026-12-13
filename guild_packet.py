@@ -303,6 +303,8 @@ class StreamScanner(object):
     - 見失った区間から学んだ長さは覚えておく(アップデートで新しいパケットが増えても自然に直る)
     """
     MAX_BUF = 1 << 20        # つなぎ待ちでためておく上限(1MB)
+    GAP_WAIT = 10.0          # 抜けがこの秒数埋まらなければ、あきらめて先へ進む(取りこぼした分は届き直さない)
+    clock = staticmethod(time.monotonic)
     MAX_PACKET = 0xFFFF
     CHAIN = 3                # 復帰の条件: 何個続けて正しく並んでいるか
     PROBATION = 8            # 復帰した直後は、この個数ぶん正しく続くまで結果を保留する
@@ -313,6 +315,7 @@ class StreamScanner(object):
         self.buf = b""
         self.next_seq = None
         self.pending = {}      # 先に届いてしまった分 seq -> data
+        self.gap_t = None      # 抜けができた時刻(抜けが無ければ None)
         self.synced = True
         self.lost_op = None
         self.lost_since = 0    # 見失った位置からここまでに流れたバイト数
@@ -336,16 +339,30 @@ class StreamScanner(object):
             data = data[back:]
             diff = 0
         if diff > 0:
-            self.pending[seq] = data
-            if sum(len(v) for v in self.pending.values()) > self.MAX_BUF:
+            if len(data) > len(self.pending.get(seq, b"")):
+                self.pending[seq] = data
+            if self.gap_t is None:
+                self.gap_t = self.clock()
+            if sum(len(v) for v in self.pending.values()) > self.MAX_BUF or self.clock() - self.gap_t > self.GAP_WAIT:
                 self._gap()
             return
         self._append(data)
-        while True:
-            nxt = self.pending.pop(self.next_seq, None)
-            if nxt is None:
-                break
-            self._append(nxt)
+        self._drain()
+
+    def _drain(self):
+        """ためてある分のうち、続きになったものをつなぐ。送り直しで区切りが変わり、途中から重なる分は、新しいところだけ使う。"""
+        moved = True
+        while moved and self.pending:
+            moved = False
+            for seq in list(self.pending):
+                back = (self.next_seq - seq) & 0xFFFFFFFF
+                if back >= 0x80000000:
+                    continue            # まだ先
+                data = self.pending.pop(seq)
+                if back < len(data):
+                    self._append(data[back:])
+                    moved = True
+        self.gap_t = self.clock() if self.pending else None
 
     def _gap(self):
         """抜けが埋まらない。あきらめて、次のかたまりから読み直す。"""
@@ -354,10 +371,7 @@ class StreamScanner(object):
         self.buf = b""
         self.seg_starts = []
         self._lose(None)
-        for x in seqs:
-            if x == self.next_seq:
-                self._append(self.pending.pop(x))
-        self.pending.clear()
+        self._drain()            # 2つ目の抜けより先の分は、ためたまま次を待つ
 
     def _append(self, data):
         self.next_seq = (self.next_seq + len(data)) & 0xFFFFFFFF
