@@ -172,6 +172,8 @@ MAIN_SLOTS = [(256, "兜上段"), (512, "兜中段"), (1, "兜下段"), (16, "�
 SHADOW_SLOTS = [(65536, "シャドウ鎧"), (131072, "シャドウ武器"), (262144, "シャドウ盾"), (524288, "シャドウ靴"),
                 (1048576, "シャドウアクセ(右)"), (2097152, "シャドウアクセ(左)")]
 COSTUME_BITS = 1024 | 2048 | 4096 | 8192
+# スキルそのものの属性耐性(装備とは別): ゲームのスキル番号 → {属性: Lv1あたり%}。ラトリオ ApplyAdditionalResistElement の「スキンテンパリング」「フェイス」
+CHAR_SKILL_RES = {109: {"無": 1, "火": 4}, 248: {"聖": 5}}
 REQUIRED_BITS = sum(b for b, _ in MAIN_SLOTS + SHADOW_SLOTS)
 MAIN_BITS = sum(b for b, _ in MAIN_SLOTS)          # 装備セット(メイン10か所)
 SHADOW_BITS = sum(b for b, _ in SHADOW_SLOTS)      # シャドウセット(6か所)
@@ -525,10 +527,12 @@ class CharCore(object):
         for it in ch.get("equips") or []:
             if it.get("wear", 0) & COSTUME_BITS and not it.get("wear", 0) & ~COSTUME_BITS:
                 continue                              # 衣装は耐性に関係ない
-            _, de, r = self.item_attrs(it, ch.get("skills"))
+            _, de, r = self.item_attrs(it)
             armor = de or armor
             for e, v in r.items():
                 res[e] = res.get(e, 0) + v
+        for e, v in self.char_dynamic(name, ch).items():
+            res[e] = res.get(e, 0) + v
         d = ch.get("derived") or {}
         mid = ch.get("cur_set") or ""
         sid = combo_id(mid, ch.get("cur_shadow") or "") if mid else ""
@@ -597,9 +601,9 @@ class CharCore(object):
             c.update({"last": now, "status": status})   # このキャラが着ていたときの Lv・ステータス(最新)
             ch[key] = sid
 
-    def item_attrs(self, it, skills=None):
+    def item_attrs(self, it):
         """装備1つ(カード・エンチャ・ランダムOP込み)の 武器の属性・鎧の属性・属性耐性。
-        skills = そのキャラの覚えているスキル {スキル番号(文字): Lv}。スキルのLvで耐性が変わる装備(禁忌の魔導書など)の分に使う。"""
+        スキルLv・ほかの部位の精錬・ステータスで変わる分(gear_info の "dy")は入らない。装備のあつまりで見る dynamic_resist が足す。"""
         ae, de, res = "", "", {}
         ids = [it.get("itemId")] + [c.get("id") for c in it.get("cards") or []]
         refine = it.get("refine", 0) or 0
@@ -612,10 +616,6 @@ class CharCore(object):
             for over, by, e, v in g.get("rr") or []:      # 精錬が over 以上なら v × (精錬÷by)。by=0 は1回だけ
                 if refine >= over:
                     res[e] = res.get(e, 0) + v * (refine // by if by else 1)
-            for sk, e, v in g.get("rs") or []:            # スキル sk を Lv 上げるごとに 属性 e の耐性 v(キャラのスキルの一覧が無ければ 0 とみなす)
-                lv = int((skills or {}).get(str(sk)) or 0)
-                if lv > 0:
-                    res[e] = res.get(e, 0) + v * lv
         for o in it.get("options") or []:
             oi, v = o.get("index"), o.get("value", 0)
             if oi in RANDOPT_RES:
@@ -642,14 +642,14 @@ class CharCore(object):
                     out[k] = out.get(k, 0) + v * (refine // by if by else 1)
         return out
 
-    def items_profile(self, items, skills=None):
+    def items_profile(self, items, extra=None):
         """装備のあつまり(装備セットなど)の軽減のまとめ: {"armor": 鎧の属性("" = この中に鎧が無い), "res": {属性: %}, "x": {…}}"""
         armor, res, x = "", {}, {}
         for it in items or []:
             w = it.get("wear", 0)
             if w & COSTUME_BITS and not w & ~COSTUME_BITS:
                 continue
-            _, de, r = self.item_attrs(it, skills)
+            _, de, r = self.item_attrs(it)
             if w & 16:
                 armor = de or "無"
             elif de:
@@ -658,6 +658,8 @@ class CharCore(object):
                 res[e] = res.get(e, 0) + v
             for k, v in self.item_extra(it).items():
                 x[k] = x.get(k, 0) + v
+        for e, v in self.dynamic_resist(items or [], **(extra or {})).items():
+            res[e] = res.get(e, 0) + v
         return {"armor": armor, "res": {e: res[e] for e in ELES if res.get(e)}, "x": {k: v for k, v in x.items() if v}}
 
     def _auto_names(self, sets, bits=(2, 16, 32, 4)):
@@ -698,15 +700,100 @@ class CharCore(object):
                            "missing": ch.get("missing") or [], "has_equip": bool(ch.get("equips")), "inv": "bag" in ch, "stale": bool(ch.get("eq_stale")), "moved": ch.get("eq_moved") or None,
                            "now": [self._item_view(it) for it in self._worn(ch)], "carry": self.carry_view(ch), "status": self._status_view(name, ch),
                            "skills": ch.get("skills") or {}, "updated": ch.get("updated") or 0,
-                           "prof": self._safe_prof(ch)}
+                           "prof": self._safe_prof(name, ch)}
         return {"chars": chars, "sets": self.sets, "shadows": self.shadows, "unknown": self.unknown_items()}
 
-    def _safe_prof(self, ch):
-        """いま着ている装備の軽減のまとめ(スキルLv・精錬で変わる分も入れる)。耐性タブの「ボス耐性・一般耐性」で使う。出せなければ None。"""
+    def _safe_prof(self, name, ch):
+        """いま着ている装備の軽減のまとめ(スキルLv・精錬・ステータスで変わる分も、スキルそのものの耐性も入れる)。耐性タブの「ボス耐性・一般耐性」で使う。出せなければ None。"""
         try:
-            return self.items_profile(self._worn(ch), ch.get("skills"))
+            p = self.items_profile(self._worn(ch), self.char_dynamic_args(name, ch))
+            for e, v in self.char_skill_resist(ch.get("skills")).items():
+                p["res"][e] = p["res"].get(e, 0) + v
+            p["res"] = {e: p["res"][e] for e in ELES if p["res"].get(e)}
+            return p
         except Exception:
             return None
+
+    def char_dynamic_args(self, name, ch):
+        """dynamic_resist に渡す、そのキャラのスキル・ベースLv・素ステータス。"""
+        stats = {k: v.get("base", 0) for k, v in (ch.get("stats") or {}).items() if isinstance(v, dict)}
+        try:
+            lv = self._status_view(name, ch).get("lv")
+        except Exception:
+            lv = None
+        return {"skills": ch.get("skills") or {}, "lv": lv, "stats": stats}
+
+    def char_skill_resist(self, skills):
+        """スキルそのものの属性耐性(装備とは別。ラトリオの ApplyAdditionalResistElement のスキンテンパリング・フェイス)。"""
+        out = {}
+        for gid, per in CHAR_SKILL_RES.items():
+            lv = int((skills or {}).get(str(gid)) or 0)
+            for e, v in per.items():
+                if lv > 0:
+                    out[e] = out.get(e, 0) + v * lv
+        return out
+
+    def char_dynamic(self, name, ch):
+        """そのキャラの、スキルLv・精錬・Lv・ステータスで変わる属性耐性(装備の分+スキルそのものの分)。"""
+        out = dict(self.dynamic_resist(self._worn(ch), **self.char_dynamic_args(name, ch)))
+        for e, v in self.char_skill_resist(ch.get("skills")).items():
+            out[e] = out.get(e, 0) + v
+        return out
+
+    def dynamic_resist(self, worn, skills=None, lv=None, stats=None):
+        """gear_info の "dy"(スキルLv・精錬・ベースLv・素ステータスで変わる属性耐性)を、着ている装備のあつまりで足し合わせる。
+        精錬は「その装備」ではなく、頭・鎧・肩・靴・盾・武器の部位ごとの精錬(ラトリオの n_A_◯◯_DEF_PLUS と同じ)。skills/lv/stats が無ければ、その条件の分は入れない。"""
+        ref, ids = {}, []
+        for it in worn:
+            w = it.get("wear", 0) & ~COSTUME_BITS
+            r = it.get("refine", 0) or 0
+            if w & 256 or (w & (1 | 512) and "h" not in ref):
+                ref["h"] = r
+            if w & 16:
+                ref["b"] = r
+            if w & 4:
+                ref["s"] = r
+            if w & 64:
+                ref["f"] = r
+            if w & 32:
+                ref["w2" if it.get("type") == 5 else "d"] = r
+            if w & 2:
+                ref["w"] = r
+            ids.append(str(it.get("itemId")))
+            ids += [str(c.get("id")) for c in it.get("cards") or []]
+        res = {}
+
+        def add(e, v):
+            if v:
+                res[e] = res.get(e, 0) + v
+
+        def pick(col, i):
+            return col[min(max(i, 0), len(col) - 1)]
+        for iid in dict.fromkeys(ids):       # 同じ品が2つあっても1回(ラトリオの多くの条件は「あれば」)
+            dy = (self.gear_info.get(iid) or {}).get("dy")
+            if not dy:
+                continue
+            for e, v in (dy.get("b") or {}).items():
+                add(e, v)
+            for slot, per in (dy.get("r") or {}).items():
+                for e, col in per.items():
+                    add(e, pick(col, ref.get(slot, 0)))
+            if lv is not None:
+                for e, steps in (dy.get("l") or {}).items():
+                    add(e, next((v for L, v in reversed(steps) if lv >= L), 0))
+            if skills is not None:
+                for gid, per in (dy.get("k") or {}).items():
+                    sl = int(skills.get(gid) or 0)
+                    for e, col in per.items():
+                        add(e, pick(col, sl))
+            if stats:
+                for e, keys, div, mul in dy.get("t") or []:
+                    add(e, mul * (sum(stats.get(k, 0) for k in keys) // div))
+                for key, over, per in dy.get("u") or []:
+                    if stats.get(key, 0) >= over:
+                        for e, v in per.items():
+                            add(e, v)
+        return res
 
     def set_item_name(self, iid, name):
         self._name_idx = None                       # 名前の表が変わる → 逆引きを作り直す

@@ -473,7 +473,7 @@ function resistNowHtml(chars, now) {
       h += resistCard(E, { hot: true, extra: `<span class="muted">← ${esc(inMd.filter(([, b]) => resistMatch(RZ.entries, b.map, b.md) === E).map(([n]) => n).join("・"))}</span>`, after: W ? `<div class="rz-m"><b>ここで実際に受けた攻撃（実測・属性×種類）</b></div>${rzBreakdownTable(W, { limit: 8 })}` : "" });
     } else h += `<div class="rz-out"><b>${esc(cn(c))}</b> がいるMD（${esc(a.md || a.map)}）はシートに見つかりませんでした。シートの「判定キー」に <b>${esc(a.map.replace(/^.*@/, ""))}</b>${a.md ? ` か <b>${esc(a.md)}</b>` : ""} を書き足してね。</div>`;
   }
-  if (!inMd.length) h += `<div class="rz-out">${at.length ? "いまMDにいるキャラはいません。" : "まだ場所の記録がありません（Fox_MD_Trackerを起動したままMDに入ると出ます）。"}</div>`;
+  if (!inMd.length) h += `<div class="rz-out">${at.length ? "いまMDにいるキャラはいません（フィールドにいるキャラは上に出しています）。" : "まだ場所の記録がありません（Fox_MD_Trackerを起動したままマップを移動すると出ます）。"}</div>`;
   h += rzTopHtml(at);
   h += `<h3 style="margin:14px 2px 6px">いまいるマップ（公式サイトの情報）</h3><div id="rzmap" class="panel" style="padding:10px"></div>`;
   return h;
