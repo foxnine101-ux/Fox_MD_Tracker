@@ -137,12 +137,17 @@ const KIND_TIP = { "物理": "物理（近接か遠距離かは、当たった�
 const kindOf = (skill) => (DATA.dmg_kinds || {})[skill] || ["", ""];
 // 相手のモンスターの種族・サイズ・属性・ボス(ラトリオのデータから。同じ名前で強さ違いは「/」でつなぐ)
 const mobShort = (v) => { const a = String(v).split("/"); return a.length > 2 ? a.slice(0, 2).join("/") + "…" : a.join("/"); };
+// ボスか一般か: "1" = ボス / "0" = 一般 / "0/1" など(同じ名前で強さ違い)= ボスのものもある / データが無ければ ""
+function bossKind(m) {
+  const b = String(m.boss ?? ""); if (b === "") return "";
+  return b === "1" ? "boss" : b.includes("1") ? "mixed" : "norm";
+}
 function mobTag(who) {
   const m = (DATA.dmg_mobs || {})[who];
   if (!m) return "";
   const ele = String(m.ele || "").split("/").slice(0, 2).map((x) => { const b = x.replace(/\d+$/, ""); return `<span class="ek ek-${esc(b)}">${esc(x)}</span>`; }).join("");
-  const tip = `Lv ${m.lv}　HP ${String(m.hp).split("/").map((h) => fmtN(+h)).join(" / ")}\n種族 ${m.race}　サイズ ${m.size}　属性 ${m.ele}${String(m.boss) === "1" ? "　ボス" : String(m.boss).includes("1") ? "　ボスのものもある" : ""}\n（ラトリオのデータ。同じ名前で強さが違うものは / で並べています）`;
-  return `<span class="mob" title="${esc(tip)}">${esc(mobShort(m.race))}・${esc(mobShort(m.size))}型 ${ele}${String(m.boss) === "1" ? ' <span class="boss">ボス</span>' : String(m.boss).includes("1") ? ' <span class="boss">ボス?</span>' : ""}</span>`;
+  const tip = `Lv ${m.lv}　HP ${String(m.hp).split("/").map((h) => fmtN(+h)).join(" / ")}\n種族 ${m.race}　サイズ ${m.size}　属性 ${m.ele}${bossKind(m) === "boss" ? "　ボス" : bossKind(m) === "mixed" ? "　ボスのものもある" : bossKind(m) === "norm" ? "　一般" : ""}\n（ラトリオのデータ。同じ名前で強さが違うものは / で並べています）`;
+  return `<span class="mob" title="${esc(tip)}">${esc(mobShort(m.race))}・${esc(mobShort(m.size))}型 ${ele}${bossKind(m) === "boss" ? ' <span class="boss">ボス</span>' : bossKind(m) === "mixed" ? ' <span class="boss">ボス?</span>' : bossKind(m) === "norm" ? ' <span class="norm">一般</span>' : ""}</span>`;
 }
 const eleTag = (e) => e ? e.split("/").map((x) => `<span class="ek ek-${esc(x)}">${esc(x)}</span>`).join("") : "";
 // エナジーコート: かかっていた回数 / 軽減できる攻撃(物理・魔法)を受けた回数。固定ダメージなど種類のわからない攻撃は数えない
