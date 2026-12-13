@@ -361,7 +361,7 @@ td.rzgo:hover{outline:2px solid rgba(59,91,219,.35);outline-offset:-2px}
 .rz-q{font:inherit;padding:6px 10px;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:var(--ink);width:100%;max-width:360px}
 </style>`);
 // ---------- 耐性 ----------
-let RZ = { entries: resistEntries(RESIST_DEFAULT), err: "", t: 0, src: "", q: "", focus: "", view: store.get("md_rzview") || "now" };
+let RZ = { entries: resistEntries(RESIST_DEFAULT), err: "", t: 0, src: "", q: "", focus: "", view: store.get("md_rzview") || "now", hp: +store.get("md_rzhp") || 0 };
 const RZ_VIEWS = [["now", "いま"], ["list", "MD・場所一覧"], ["real", "実測"]];      // 耐性タブの中の画面(見た目だけの切りかえ。goResist/goMatrix の入口は変えない)
 let MX_FOCUS = "", MX_LOCK = "", GRID_CLICK = null;
 // ページのどこをクリックしても受け取る(表の外のクリックで固定を解除するため)
@@ -455,23 +455,76 @@ function rzTopHtml(at) {
 }
 // 「MD・場所一覧」(旧「MD一覧」+「ほかの場所の記録」): シートの全MDの耐性カード+受けた攻撃(各場所の1位→開くと上位10)。シートにない場所(フィールドなど)も下に並べる
 function rzListData() {
-  const byE = new Map(), loose = {};
+  const byE = new Map(), loose = {}, plc = new Map();
   for (const [w, W] of Object.entries(rzDmAll())) {
     const E = resistMatch(RZ.entries, "", w) || resistFind(RZ.entries, w);
     if (!E) { loose[w] = W; continue; }
     const M = byE.get(E.name) || {};
     for (const [k, v] of Object.entries(W)) { const x = M[k] = M[k] || [0, 0, 0, 0, 0, new Set()]; x[0] += v[0]; x[1] += v[1]; x[2] = Math.max(x[2], v[2]); x[3] = Math.max(x[3], v[3]); v[5].forEach((n) => x[5].add(n)); }
-    byE.set(E.name, M);
+    byE.set(E.name, M); plc.set(E.name, (plc.get(E.name) || []).concat(w));
   }
-  return { byE, loose };
+  return { byE, loose, plc };
 }
 function rzBest(W) {
   const [k, v] = Object.entries(W).sort((a, b) => b[1][2] - a[1][2])[0], [who, skill] = k.split("|"), [kd, el, tip] = rowKind(skill, v);
   return `1位 ${esc(skill)} ${kindTag(kd, tip)}${eleTag(el)} <span class="muted">${esc(who)}</span>${mobTag(who)} <b>${fmtN(v[2])}</b>`;
 }
+// ---- 「何%要るか」の推定 ----
+// 属性の相性(防御側が属性Lv1のときの、攻撃の属性ごとの倍率%。マイナスは0)。鎧の属性は Lv1 なので Lv2〜4 は入れない。
+// 出どころ: ラトリオ ratorio/engine/data/element-affinity.dat.js の zokusei[防御属性×10+1](100+値・マイナスは0)を機械的に書き出した値。RO辞書(KB)「6. 属性倍率 6-1」の表の Lv1 の行と同じ。
+// 注意: jRO がこの旧表のままか新表かは未確定(KB 6-2「旧表と判断・実測なし」)。水Lv1の敵に火の魔法を撃って 50%(旧)か 90%(新)かを見れば決まる。
+const RZ_ELES = ["無", "水", "地", "火", "風", "毒", "聖", "闇", "念", "不死"];
+const RZ_AFF = { 無: [100, 100, 100, 100, 100, 100, 100, 100, 25, 100], 水: [100, 25, 100, 50, 175, 100, 100, 100, 100, 100], 地: [100, 100, 25, 150, 50, 125, 100, 100, 100, 100], 火: [100, 150, 50, 25, 100, 125, 100, 100, 100, 100], 風: [100, 50, 150, 100, 25, 125, 100, 100, 100, 100], 毒: [100, 100, 100, 100, 100, 0, 100, 50, 100, 50], 聖: [100, 75, 75, 75, 75, 75, 0, 125, 75, 100], 闇: [100, 100, 100, 100, 100, 50, 125, 0, 75, 0], 念: [25, 100, 100, 100, 100, 100, 100, 100, 125, 100], 不死: [100, 100, 100, 125, 100, 0, 150, 0, 100, 0] };
+const rzEle = (e) => RZ_ELES.find((x) => String(e || "").startsWith(x)) || "";
+const rzAff = (def, atk) => (RZ_AFF[rzEle(def) || "無"] || RZ_AFF["無"])[RZ_ELES.indexOf(atk)];
+// 場所の記録を「軽減前」に割り戻す: 記録した装備セットの鎧の属性(Lv1)と属性耐性%で、受けたダメージ(軽減後)を割る。
+// 割り戻すのは「鎧の属性の相性」と「属性耐性%」だけ。DEF・MDEF・ボス/一般耐性・エナジーコートなどの軽減は割り戻せないので、推定値はそのぶん小さめに出る。
+// 属性ごとに、装備セット×技の最大ダメージから出した推定のうち一番大きいもの(安全側)を使う。
+function rzEstimate(places) {
+  const DS = DATA.dmg_sets || {}, out = {};
+  for (const w of places) for (const c of Object.keys(DATA.chars || {})) {
+    const G = ((DATA.chars[c] || {}).dmg_g || {})[w];
+    if (!G) continue;
+    for (const [gid, rows] of Object.entries(G)) {
+      const p = (DS[gid] || {}).p;
+      if (!p) continue;                              // 装備セットの記録が無い(前の版の記録など)ものは割り戻せない
+      const arm = rzEle(p.armor) || "無";
+      for (const [k, v] of Object.entries(rows)) {
+        const [, el0] = kindOf(k.split("|")[1] || ""), e = rzEle(el0);
+        if (!e) continue;
+        const a = rzAff(arm, e), r = (p.res || {})[e] || 0;
+        if (!a || r >= 100) continue;                // 倍率0や耐性100%は、受けたダメージから元の大きさが分からない
+        const h0 = v[2] / (a / 100) / (1 - r / 100), x = out[e] = out[e] || { h0: 0, n: 0, arm: "", r: 0, hit: 0 };
+        x.n += v[0];
+        if (h0 > x.h0) { x.h0 = h0; x.arm = arm; x.r = r; x.hit = v[2]; }
+      }
+    }
+  }
+  return out;
+}
+// 必要耐性%: 耐性0%のときの最大ヒット H から、上限 T に収めるのに要る耐性(0〜100。100でも収まらないときは null)
+const rzNeedPct = (H, T) => H <= T ? 0 : T <= 0 ? null : Math.ceil((1 - T / H) * 100);
+function rzPctHtml(places, byEle) {
+  const est = rzEstimate(places), T = +RZ.hp || 0;
+  const sh = {};
+  for (const [e, x] of Object.entries(byEle)) if (rzEle(e)) sh[rzEle(e)] = (sh[rzEle(e)] || 0) + x.share;           // 同じ属性は1行にまとめる
+  const rows = Object.entries(sh).filter(([e, v]) => est[e] && v >= 5).sort((a, b) => b[1] - a[1]);
+  if (!rows.length) return `<div class="rz-m muted">何%要るかの推定: 装備セットつきの記録がまだ無いので出せません。</div>`;
+  const fmtH = (v) => fmtN(Math.round(v));
+  let h = `<div class="rz-m"><b>何%要るか（推定）</b> <span class="muted">受けたダメージを、そのとき着ていた鎧の属性と属性耐性で割り戻した値。DEF・MDEF・ボス耐性などの軽減は戻せないので、小さめに出ます</span></div>`;
+  h += `<table class="dm-t"><thead><tr><th class="l">属性</th><th title="記録したときの鎧の属性と耐性%。その装備で受けた最大ダメージ">実測の最大</th><th title="鎧が無属性(無)・属性耐性0%だったら、最大ヒットはこのくらい">鎧なし・耐0%</th><th class="l" title="鎧の属性を変えたときいちばん軽くなるもの">最良の鎧</th><th title="最良の鎧のときの最大ヒット(耐性0%)">そのとき</th><th title="最良の鎧で、耐性が30・60・90%だったときの最大ヒット">耐 30/60/90%</th>${T ? `<th title="1発をこの上限に収めるのに要る属性耐性%">要る耐性（上限 ${fmtN(T)}）</th>` : ""}</tr></thead><tbody>`;
+  for (const [e0] of rows) {
+    const e = rzEle(e0), x = est[e], base = x.h0 * rzAff("無", e) / 100;
+    const best = RZ_ELES.map((d) => [d, rzAff(d, e)]).sort((a, b) => a[1] - b[1]), top = best.filter(([, v]) => v === best[0][1]), bh = x.h0 * best[0][1] / 100;
+    const need = (H) => { const n = rzNeedPct(H, T); return n === null ? `<span style="color:#c92a2a">届かない</span>` : n === 0 ? `<span class="muted">不要</span>` : `<b>${n}%</b>`; };
+    h += `<tr><td class="l">${eleTag(e)}</td><td>${fmtN(x.hit)}<div class="muted" style="font-size:11px">${esc(x.arm)}鎧・耐${x.r}%・${fmtN(x.n)}回</div></td><td>${fmtH(base)}</td><td class="l">${top.slice(0, 3).map(([d]) => eleTag(d)).join("")}鎧 <span class="muted">${best[0][1]}%</span></td><td>${fmtH(bh)}</td><td class="muted">${[30, 60, 90].map((r) => fmtH(bh * (1 - r / 100))).join(" / ")}</td>${T ? `<td>鎧なし ${need(base)}<br>最良鎧 ${need(bh)}</td>` : ""}</tr>`;
+  }
+  h += `</tbody></table><div class="rz-m muted">属性の相性はラトリオの表(RO辞書 6-1)。jRO が旧表か新表かは未確定なので、倍率は目安です。属性ごとに記録の多い順ではなく、最大ダメージから出しています。</div>`;
+  return h;
+}
 // 実測ベースの必要耐性: 受けたダメージの記録(属性は技から引いた値)を属性ごと・種類ごとの割合にする。シートの鎧・肩の属性と並べて見比べる。
 // 注意: 記録は軽減後のダメージ(そのとき着ていた装備で減った後)なので、割合は「危なさ」の目安。記録が少ないうちは参考程度
-function rzNeedHtml(W, E) {
+function rzNeedHtml(W, E, places) {
   const B = rzBreakdown(W), hits = Object.values(W).reduce((a, v) => a + v[0], 0);
   if (!B.rows.length || !B.total) return "";
   const elKey = (e) => Object.keys(EL_CLS).find((k) => String(e).startsWith(k)) || "";
@@ -484,6 +537,7 @@ function rzNeedHtml(W, E) {
   const els = Object.entries(byE).sort((a, b) => b[1].sum - a[1].sum);
   const sheet = new Set(E ? E.phases.flatMap((p) => [p.armor, p.shoulder]).filter(Boolean).flatMap((s) => String(s).split(/\s*(?:\/|／|・|\+|＋|、|,)\s*/).map(elKey)).filter(Boolean) : []);
   const pct = (v) => Math.round(v / B.total * 100);
+  for (const [e, x] of Object.entries(byE)) x.share = pct(x.sum);
   const few = hits < 5 ? "ほぼ記録なし。まだ判断できません" : hits < 30 ? "記録が少ないので参考程度" : "";
   let h = `<div class="rz-m"><b>実測ベースの必要耐性</b>（受けたダメージの記録${fmtN(hits)}回ぶん）${few ? ` <span class="rz-conf c-低">${few}</span>` : ""}</div>`;
   h += `<table class="dm-t"><thead><tr><th class="l">属性</th><th title="この場所で受けた合計ダメージのうちの割合">割合</th><th>最大</th><th>回数</th>${E ? `<th class="l">シート</th>` : ""}</tr></thead><tbody>` + els.map(([e, x]) => {
@@ -491,21 +545,22 @@ function rzNeedHtml(W, E) {
     return `<tr><td class="l">${e === "不明" ? '<span class="muted">不明</span>' : eleTag(e)}</td><td>${pct(x.sum)}%</td><td class="dm-max">${fmtN(x.max)}</td><td>${fmtN(Math.round(x.n))}</td>${E ? `<td class="l">${mark}</td>` : ""}</tr>`;
   }).join("") + `</tbody></table>`;
   h += `<div class="rz-m">種類: ${Object.entries(byK).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${esc(k)} ${pct(v)}%`).join(" ／ ")}</div>`;
-  return h;
+  return h + (places ? rzPctHtml(places, byE) : "");
 }
-function resistListHtml() { return `<h2 style="margin-top:8px">MD・場所ごとの耐性と受けた攻撃</h2><p><input class="rz-q" id="rzq" placeholder="MD名・マップ名で検索" value="${esc(RZ.q)}"></p><div class="muted" style="margin:0 2px 8px">全キャラ・全装備ぶんの記録です。各場所の1位を出していて、開くと上位10。いない場所を調べるときの参考にどうぞ。</div><div id="rzall"></div>`; }
+function resistListHtml() { return `<h2 style="margin-top:8px">MD・場所ごとの耐性と受けた攻撃</h2><p><input class="rz-q" id="rzq" placeholder="MD名・マップ名で検索" value="${esc(RZ.q)}"> <input class="rz-q" id="rzhp" style="max-width:260px" inputmode="numeric" placeholder="1発で耐えたい上限ダメージ（HPなど）" title="入れると、各属性で「何%の耐性が要るか」を出します" value="${RZ.hp || ""}"></p><div class="muted" style="margin:0 2px 8px">全キャラ・全装備ぶんの記録です。各場所の1位を出していて、開くと上位10。いない場所を調べるときの参考にどうぞ。</div><div id="rzall"></div>`; }
 function resistListInit() {
-  const { byE, loose } = rzListData();
-  const after = (E) => byE.has(E.name) ? rzNeedHtml(byE.get(E.name), E) + `<div class="rz-m"><b>実際に受けた攻撃</b></div><details><summary>${rzBest(byE.get(E.name))}</summary>${rzTopTable(byE.get(E.name), 10)}</details>` : "";
+  const { byE, loose, plc } = rzListData();
+  const after = (E) => byE.has(E.name) ? rzNeedHtml(byE.get(E.name), E, plc.get(E.name)) + `<div class="rz-m"><b>実際に受けた攻撃</b></div><details><summary>${rzBest(byE.get(E.name))}</summary>${rzTopTable(byE.get(E.name), 10)}</details>` : "";
   const drawAll = () => {
     const q = rnorm(RZ.q);
     let h = RZ.entries.filter((E) => !q || rnorm(E.name + E.keys.join()).includes(q)).map((E) => resistCard(E, { after: after(E) })).join("");
     const L = Object.keys(loose).filter((w) => !q || rnorm(dmgPlace(w) + w).includes(q)).sort((a, b) => dmgPlace(a).localeCompare(dmgPlace(b), "ja"));
-    if (L.length) h += `<h3 style="margin:14px 2px 6px">シートにない場所（フィールドなど）</h3><div class="panel">${L.map((w) => `<details style="margin:4px 0"><summary><b>${esc(dmgPlace(w))}</b>　${rzBest(loose[w])}</summary>${rzNeedHtml(loose[w], null)}${rzTopTable(loose[w], 10)}</details>`).join("")}</div>`;
+    if (L.length) h += `<h3 style="margin:14px 2px 6px">シートにない場所（フィールドなど）</h3><div class="panel">${L.map((w) => `<details style="margin:4px 0"><summary><b>${esc(dmgPlace(w))}</b>　${rzBest(loose[w])}</summary>${rzNeedHtml(loose[w], null, [w])}${rzTopTable(loose[w], 10)}</details>`).join("")}</div>`;
     $("#rzall").innerHTML = h || `<div class="rz-out">その名前の場所はありません。</div>`;
   };
   drawAll();
   $("#rzq").oninput = (e) => { RZ.q = e.target.value; drawAll(); };
+  $("#rzhp").oninput = (e) => { RZ.hp = Math.max(0, Math.floor(+String(e.target.value).replace(/[,，\s]/g, "")) || 0); store.set("md_rzhp", RZ.hp); drawAll(); };
   if (RZ.focus) {
     const name = RZ.focus; RZ.focus = "";
     const E = resistFind(RZ.entries, name);
