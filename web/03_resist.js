@@ -356,13 +356,13 @@ tr.mx-dim td{opacity:.28;filter:grayscale(1);transition:opacity .12s}
 thead th.mx-lock{box-shadow:inset 0 -3px 0 #3b5bdb}
 td.cell[data-ci]{cursor:pointer}
 .mx-flash{animation:rzf 1.2s ease-out 2}
-#rzall [data-rz],.rz-hot{cursor:pointer}
+[data-rz],.rz-hot{cursor:pointer}
 td.rzgo:hover{outline:2px solid rgba(59,91,219,.35);outline-offset:-2px}
 .rz-q{font:inherit;padding:6px 10px;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:var(--ink);width:100%;max-width:360px}
 </style>`);
 // ---------- 耐性 ----------
 let RZ = { entries: resistEntries(RESIST_DEFAULT), err: "", t: 0, src: "", q: "", focus: "", view: store.get("md_rzview") || "now" };
-const RZ_VIEWS = [["now", "いま"], ["list", "MD一覧"], ["real", "実測"]];      // 耐性タブの中の画面(見た目だけの切りかえ。goResist/goMatrix の入口は変えない)
+const RZ_VIEWS = [["now", "いま"], ["list", "MD・場所一覧"], ["real", "実測"]];      // 耐性タブの中の画面(見た目だけの切りかえ。goResist/goMatrix の入口は変えない)
 let MX_FOCUS = "", MX_LOCK = "", GRID_CLICK = null;
 // ページのどこをクリックしても受け取る(表の外のクリックで固定を解除するため)
 document.addEventListener("click", (ev) => {
@@ -400,7 +400,7 @@ async function loadResistSheet(force) {
 }
 function renderResist(chars, now) {
   loadResistSheet();
-  if (RZ.focus) RZ.view = "list";                    // goResist から来たときは MD一覧 のそのカードへ
+  if (RZ.focus) RZ.view = "list";                    // goResist から来たときは MD・場所一覧 のそのカードへ
   if (!RZ_VIEWS.some(([k]) => k === RZ.view)) RZ.view = "now";
   const bar = `<div class="opts rz-sub">${RZ_VIEWS.map(([k, l]) => `<button class="${RZ.view === k ? "on" : "ghost"}" data-rzv="${k}">${l}</button>`).join(" ")}</div>`;
   const body = RZ.view === "list" ? resistListHtml() : RZ.view === "real" ? renderResistReal(chars) : resistNowHtml(chars, now);
@@ -416,7 +416,7 @@ function renderResist(chars, now) {
     }
   };
   if (RZ.view === "now") rzMapStart();
-  if (RZ.view === "list") resistListInit(chars);
+  if (RZ.view === "list") resistListInit();
   if (RZ.view === "real") { const q = $("#rzq"); if (q) q.oninput = (e) => { RZ.qr = e.target.value; const pos = e.target.selectionStart; render(); const n = $("#rzq"); if (n) { n.focus(); n.setSelectionRange(pos, pos); } }; }
 }
 // いまいるキャラの「ボス耐性・一般耐性」(モンスターからの軽減)と属性耐性。スキルのLv・精錬で変わる分も入った目安
@@ -439,25 +439,90 @@ function rzTopTable(W, n) {
   });
   return h + `</tbody></table>`;
 }
+// いまキャラのいる場所のキー(耐性タブの「いま」と「ほかの場所の記録」で同じ見方をする)
+function rzPlaceKey(a) { return a.map.includes("@") ? (a.md || "MD " + a.map.split("@")[1]) : "フィールド " + a.map; }
+function rzAt(chars, now) { return chars.map((c) => [c, (DATA.chars[c] || {}).at]).filter(([, a]) => a && now - a.t < 6 * 3600).sort((a, b) => b[1].t - a[1].t); }
+function rzDmAll() { return dmgMerge(Object.keys(DATA.chars || {}).filter((c) => Object.keys((DATA.chars[c] || {}).dmg || {}).length)); }
 function rzTopHtml(at) {
-  const DM = dmgMerge(Object.keys(DATA.chars || {}).filter((c) => Object.keys((DATA.chars[c] || {}).dmg || {}).length));
-  const key = (a) => a.map.includes("@") ? (a.md || "MD " + a.map.split("@")[1]) : "フィールド " + a.map;
-  const here = [...new Set(at.map(([, a]) => key(a)))];
+  const DM = rzDmAll(), here = [...new Set(at.map(([, a]) => rzPlaceKey(a)))];
   let h = `<h3 style="margin:14px 2px 6px">この場所で受けやすい攻撃（全キャラ・全装備・最大ダメージ上位10）</h3>`;
   const shown = here.filter((w) => DM[w]);
   h += shown.map((w) => `<div class="panel"><div class="rz-m"><b>${esc(dmgPlace(w))}</b> <span class="muted">${Object.keys(DM[w]).length}種類の記録</span></div>${rzTopTable(DM[w], 10)}</div>`).join("");
   const none = here.filter((w) => !DM[w]);
   if (none.length) h += `<div class="rz-out">${none.map((w) => esc(dmgPlace(w))).join("、")} は、まだ受けた攻撃の記録がありません。</div>`;
-  const others = Object.keys(DM).filter((w) => !here.includes(w)).sort((a, b) => dmgPlace(a).localeCompare(dmgPlace(b), "ja"));
-  if (others.length) h += `<details class="panel" style="margin-top:8px"><summary><b>ほかの場所の記録</b> <span class="muted">（${others.length}か所。いない場所を調べるときの参考に、各場所の1位だけ出しています。開くと上位10）</span></summary>${others.map((w) => {
-    const [k, v] = Object.entries(DM[w]).sort((a, b) => b[1][2] - a[1][2])[0], [who, skill] = k.split("|"), [kd, el, tip] = rowKind(skill, v);
-    return `<details style="margin:4px 0"><summary><b>${esc(dmgPlace(w))}</b>　1位 ${esc(skill)} ${kindTag(kd, tip)}${eleTag(el)} <span class="muted">${esc(who)}</span>${mobTag(who)} <b>${fmtN(v[2])}</b></summary>${rzTopTable(DM[w], 10)}</details>`;
-  }).join("")}</details>`;
+  if (Object.keys(DM).some((w) => !here.includes(w))) h += `<div class="muted" style="margin:8px 2px">ほかの場所・全MDの記録は「MD・場所一覧」で見られます。</div>`;
   return h;
+}
+// 「MD・場所一覧」(旧「MD一覧」+「ほかの場所の記録」): シートの全MDの耐性カード+受けた攻撃(各場所の1位→開くと上位10)。シートにない場所(フィールドなど)も下に並べる
+function rzListData() {
+  const byE = new Map(), loose = {};
+  for (const [w, W] of Object.entries(rzDmAll())) {
+    const E = resistMatch(RZ.entries, "", w) || resistFind(RZ.entries, w);
+    if (!E) { loose[w] = W; continue; }
+    const M = byE.get(E.name) || {};
+    for (const [k, v] of Object.entries(W)) { const x = M[k] = M[k] || [0, 0, 0, 0, 0, new Set()]; x[0] += v[0]; x[1] += v[1]; x[2] = Math.max(x[2], v[2]); x[3] = Math.max(x[3], v[3]); v[5].forEach((n) => x[5].add(n)); }
+    byE.set(E.name, M);
+  }
+  return { byE, loose };
+}
+function rzBest(W) {
+  const [k, v] = Object.entries(W).sort((a, b) => b[1][2] - a[1][2])[0], [who, skill] = k.split("|"), [kd, el, tip] = rowKind(skill, v);
+  return `1位 ${esc(skill)} ${kindTag(kd, tip)}${eleTag(el)} <span class="muted">${esc(who)}</span>${mobTag(who)} <b>${fmtN(v[2])}</b>`;
+}
+// 実測ベースの必要耐性: 受けたダメージの記録(属性は技から引いた値)を属性ごと・種類ごとの割合にする。シートの鎧・肩の属性と並べて見比べる。
+// 注意: 記録は軽減後のダメージ(そのとき着ていた装備で減った後)なので、割合は「危なさ」の目安。記録が少ないうちは参考程度
+function rzNeedHtml(W, E) {
+  const B = rzBreakdown(W), hits = Object.values(W).reduce((a, v) => a + v[0], 0);
+  if (!B.rows.length || !B.total) return "";
+  const elKey = (e) => Object.keys(EL_CLS).find((k) => String(e).startsWith(k)) || "";
+  const byE = {}, byK = {};
+  for (const x of B.rows) {
+    const e = byE[x.ele] = byE[x.ele] || { sum: 0, max: 0, n: 0, boss: 0 };
+    e.sum += x.sum; e.max = Math.max(e.max, x.max); e.n += x.n; if (x.boss) e.boss += x.sum;
+    byK[x.kind] = (byK[x.kind] || 0) + x.sum;
+  }
+  const els = Object.entries(byE).sort((a, b) => b[1].sum - a[1].sum);
+  const sheet = new Set(E ? E.phases.flatMap((p) => [p.armor, p.shoulder]).filter(Boolean).flatMap((s) => String(s).split(/\s*(?:\/|／|・|\+|＋|、|,)\s*/).map(elKey)).filter(Boolean) : []);
+  const pct = (v) => Math.round(v / B.total * 100);
+  const few = hits < 5 ? "ほぼ記録なし。まだ判断できません" : hits < 30 ? "記録が少ないので参考程度" : "";
+  let h = `<div class="rz-m"><b>実測ベースの必要耐性</b>（受けたダメージの記録${fmtN(hits)}回ぶん）${few ? ` <span class="rz-conf c-低">${few}</span>` : ""}</div>`;
+  h += `<table class="dm-t"><thead><tr><th class="l">属性</th><th title="この場所で受けた合計ダメージのうちの割合">割合</th><th>最大</th><th>回数</th>${E ? `<th class="l">シート</th>` : ""}</tr></thead><tbody>` + els.map(([e, x]) => {
+    const k = elKey(e), mark = !E ? "" : !sheet.size ? "" : k && sheet.has(k) ? `<span class="muted">鎧・肩にあり</span>` : pct(x.sum) >= 20 && k !== "無" ? `<b style="color:#c92a2a">シートに無い</b>` : "";
+    return `<tr><td class="l">${e === "不明" ? '<span class="muted">不明</span>' : eleTag(e)}</td><td>${pct(x.sum)}%</td><td class="dm-max">${fmtN(x.max)}</td><td>${fmtN(Math.round(x.n))}</td>${E ? `<td class="l">${mark}</td>` : ""}</tr>`;
+  }).join("") + `</tbody></table>`;
+  h += `<div class="rz-m">種類: ${Object.entries(byK).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${esc(k)} ${pct(v)}%`).join(" ／ ")}</div>`;
+  return h;
+}
+function resistListHtml() { return `<h2 style="margin-top:8px">MD・場所ごとの耐性と受けた攻撃</h2><p><input class="rz-q" id="rzq" placeholder="MD名・マップ名で検索" value="${esc(RZ.q)}"></p><div class="muted" style="margin:0 2px 8px">全キャラ・全装備ぶんの記録です。各場所の1位を出していて、開くと上位10。いない場所を調べるときの参考にどうぞ。</div><div id="rzall"></div>`; }
+function resistListInit() {
+  const { byE, loose } = rzListData();
+  const after = (E) => byE.has(E.name) ? rzNeedHtml(byE.get(E.name), E) + `<div class="rz-m"><b>実際に受けた攻撃</b></div><details><summary>${rzBest(byE.get(E.name))}</summary>${rzTopTable(byE.get(E.name), 10)}</details>` : "";
+  const drawAll = () => {
+    const q = rnorm(RZ.q);
+    let h = RZ.entries.filter((E) => !q || rnorm(E.name + E.keys.join()).includes(q)).map((E) => resistCard(E, { after: after(E) })).join("");
+    const L = Object.keys(loose).filter((w) => !q || rnorm(dmgPlace(w) + w).includes(q)).sort((a, b) => dmgPlace(a).localeCompare(dmgPlace(b), "ja"));
+    if (L.length) h += `<h3 style="margin:14px 2px 6px">シートにない場所（フィールドなど）</h3><div class="panel">${L.map((w) => `<details style="margin:4px 0"><summary><b>${esc(dmgPlace(w))}</b>　${rzBest(loose[w])}</summary>${rzNeedHtml(loose[w], null)}${rzTopTable(loose[w], 10)}</details>`).join("")}</div>`;
+    $("#rzall").innerHTML = h || `<div class="rz-out">その名前の場所はありません。</div>`;
+  };
+  drawAll();
+  $("#rzq").oninput = (e) => { RZ.q = e.target.value; drawAll(); };
+  if (RZ.focus) {
+    const name = RZ.focus; RZ.focus = "";
+    const E = resistFind(RZ.entries, name);
+    const el = E && [...document.querySelectorAll("#rzall [data-rz]")].find((x) => x.dataset.rz === E.name);
+    if (el) {
+      el.scrollIntoView({ behavior: "smooth", block: "start" });
+      el.classList.add("rz-flash"); setTimeout(() => el.classList.remove("rz-flash"), 3500);
+    } else {
+      RZ.q = name; drawAll(); $("#rzq").value = name;
+      $("#rzall").insertAdjacentHTML("afterbegin", `<div class="rz-out">「${esc(name)}」はシートにまだありません。シートに行を足すとここに出ます。</div>`);
+      $("#rzq").scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  }
 }
 // 「いま」: MDにいるキャラの必要耐性(シート) + いまいるマップの公式情報 + このマップで実際に受けた攻撃(実測)
 function resistNowHtml(chars, now) {
-  const at = chars.map((c) => [c, (DATA.chars[c] || {}).at]).filter(([, a]) => a && now - a.t < 6 * 3600).sort((a, b) => b[1].t - a[1].t);
+  const at = rzAt(chars, now);
   const ago = (t) => { const s = now - t; return s < 60 ? "いま" : s < 3600 ? `${Math.floor(s / 60)}分前` : `${Math.floor(s / 3600)}時間前`; };
   let h = `<div class="opts"><span>キャラのいる場所は、マップ移動の通信を読むたびに更新します（MDもフィールドも対象。画面は20秒ごとに確認）。MDにいるキャラには必要耐性（「MD耐性一覧」シートを編集すると反映）を、MD・フィールドどちらでも下に公式のマップ情報を出します。</span> <label title="オンにすると、いまいるマップの公式情報をまだ取り込んでいないとき、1回だけ自動で読み込みます（歯車のメニューでも入り切りできます）"><input type="checkbox" id="rzauto" ${mapAutoOn() ? "checked" : ""} onchange="mapAutoToggle()"> マップ自動読み込み</label></div>`;
   if (at.length) h += `<div class="rz-where">` + at.map(([c, a]) => `<span class="rz-chip ${a.map.includes("@") ? "md" : ""}">${esc(cn(c))}：${esc(a.map.includes("@") ? (a.md || a.map) : a.map)} <span class="muted">${ago(a.t)}</span></span>`).join("") + `</div>`;
@@ -477,34 +542,5 @@ function resistNowHtml(chars, now) {
   h += rzTopHtml(at);
   h += `<h3 style="margin:14px 2px 6px">いまいるマップ（公式サイトの情報）</h3><div id="rzmap" class="panel" style="padding:10px"></div>`;
   return h;
-}
-// 「MD一覧」: 全MDの耐性カード(検索つき)+ 実際に受けた攻撃
-function resistListHtml() { return `<h2 style="margin-top:8px">MDごとの耐性</h2><p><input class="rz-q" id="rzq" placeholder="MD名で検索" value="${esc(RZ.q)}"></p><div id="rzall"></div>`; }
-function resistListInit(chars) {
-  const dm = dmgMerge(chars), byE = new Map();
-  for (const [w, W] of Object.entries(dm)) {
-    const E = resistMatch(RZ.entries, "", w) || resistFind(RZ.entries, w);
-    if (!E) continue;
-    const M = byE.get(E.name) || {};
-    for (const [k, v] of Object.entries(W)) { const x = M[k] = M[k] || [0, 0, 0, 0, 0, new Set()]; x[0] += v[0]; x[1] += v[1]; x[2] = Math.max(x[2], v[2]); x[3] = Math.max(x[3], v[3]); v[5].forEach((n) => x[5].add(n)); }
-    byE.set(E.name, M);
-  }
-  const after = (E) => byE.has(E.name) ? `<div class="rz-m"><b>実際に受けた攻撃（最大ダメージ順・上位5）</b></div>${dmgTable(byE.get(E.name), false, 5)}` : "";
-  const drawAll = () => { const q = rnorm(RZ.q); $("#rzall").innerHTML = RZ.entries.filter((E) => !q || rnorm(E.name + E.keys.join()).includes(q)).map((E) => resistCard(E, { after: after(E) })).join(""); };
-  drawAll();
-  $("#rzq").oninput = (e) => { RZ.q = e.target.value; drawAll(); };
-  if (RZ.focus) {
-    const name = RZ.focus; RZ.focus = "";
-    const E = resistFind(RZ.entries, name);
-    const el = E && [...document.querySelectorAll("#rzall [data-rz]")].find((x) => x.dataset.rz === E.name);
-    if (el) {
-      el.scrollIntoView({ behavior: "smooth", block: "start" });
-      el.classList.add("rz-flash"); setTimeout(() => el.classList.remove("rz-flash"), 3500);
-    } else {
-      RZ.q = name; drawAll(); $("#rzq").value = name;
-      $("#rzall").insertAdjacentHTML("afterbegin", `<div class="rz-out">「${esc(name)}」はシートにまだありません。シートに行を足すとここに出ます。</div>`);
-      $("#rzq").scrollIntoView({ behavior: "smooth", block: "start" });
-    }
-  }
 }
 setInterval(() => { if (DATA && !document.hidden && TAB === "resist") load(true); }, 20000);
