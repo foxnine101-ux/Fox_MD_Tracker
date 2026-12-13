@@ -341,7 +341,7 @@ table.eq-t td{text-align:left;padding:5px 6px;border-bottom:1px solid var(--line
 .ek-聖{color:#c99a06;border-color:#c99a06}.ek-闇{color:#7048e8;border-color:#7048e8}.ek-念{color:#9c36b5;border-color:#9c36b5}.ek-毒{color:#5c940d;border-color:#5c940d}
 .ek-不死{color:#495057;border-color:#495057}.ek-無{color:var(--muted)}
 .mob{margin-left:6px;white-space:nowrap;font-size:11px;color:var(--muted)}.mob .ek{font-size:11px;min-width:0;padding:0 3px}.mob .boss{color:#e03131;font-weight:700}.mob .norm{color:var(--muted)}
-.kd{font-size:12px;color:var(--muted)}.kd-魔法{color:#7048e8}.kd-固定{color:#c92a2a}
+.kd{font-size:12px;color:var(--muted)}.kd-魔法{color:#7048e8}.kd-固定{color:#c92a2a}.kd-ボス{color:#e03131;font-weight:700}
 .dm-st{display:flex;flex-wrap:wrap;gap:4px 8px;font-size:12px;margin:0 0 6px;align-items:center}
 .ail{border:1px solid var(--line);border-radius:999px;padding:1px 8px;background:var(--panel)}
 .dm-mix{display:flex;flex-wrap:wrap;gap:4px 12px;font-size:12px;margin:0 0 6px}.dm-mix b{font-weight:700}
@@ -419,6 +419,42 @@ function renderResist(chars, now) {
   if (RZ.view === "list") resistListInit(chars);
   if (RZ.view === "real") { const q = $("#rzq"); if (q) q.oninput = (e) => { RZ.qr = e.target.value; const pos = e.target.selectionStart; render(); const n = $("#rzq"); if (n) { n.focus(); n.setSelectionRange(pos, pos); } }; }
 }
+// いまいるキャラの「ボス耐性・一般耐性」(モンスターからの軽減)と属性耐性。スキルのLv・精錬で変わる分も入った目安
+function rzGearChips(names) {
+  const E = (DATA.equip || {}).chars || {};
+  const rows = names.map((c) => [c, (E[c] || {}).prof]).filter(([, p]) => p);
+  if (!rows.length) return "";
+  return `<div class="rz-where">${rows.map(([c, p]) => {
+    const x = p.x || {}, res = Object.entries(p.res || {}).sort((a, b) => b[1] - a[1]);
+    return `<span class="rz-chip" title="いま着ている装備・カード・精錬・覚えているスキルから出した目安（ステータスで変わる分は未対応）"><b>${esc(cn(c))}</b> <span class="kd kd-ボス">ボス耐性 ${x["ボス"] || 0}%</span> <span class="kd">一般耐性 ${x["一般"] || 0}%</span> ${p.armor ? eleTag(p.armor) + "鎧 " : ""}${res.map(([e, v]) => `${eleTag(e)}${v}%`).join(" ") || '<span class="muted">属性耐性なし</span>'}</span>`;
+  }).join("")}</div>`;
+}
+// 場所ごとの「受けた攻撃 上位10」: その場所で、全キャラ・全装備ぶんの記録を最大ダメージ順に。技+タグ(種類・属性・ボス/一般・近接/遠距離)で出す。記録が増えれば画面更新で変わる
+function rzTopTable(W, n) {
+  const rows = Object.entries(W).sort((a, b) => b[1][2] - a[1][2]).slice(0, n);
+  let h = `<table class="dm-t"><thead><tr><th>順</th><th class="l">技</th><th class="l">タグ</th><th class="l">相手</th><th>最大</th><th>回数</th><th title="この攻撃を受けたことのあるキャラの数">キャラ</th></tr></thead><tbody>`;
+  rows.forEach(([k, v], i) => {
+    const [who, skill] = k.split("|"), [kd, el, tip] = rowKind(skill, v);
+    h += `<tr><td>${i + 1}</td><td class="l">${esc(skill)}</td><td class="l">${kindTag(kd, tip)}${eleTag(el)}</td><td class="l">${esc(who)}${mobTag(who)}</td><td class="dm-max">${fmtN(v[2])}</td><td>${fmtN(v[0])}</td><td>${v[5].size}</td></tr>`;
+  });
+  return h + `</tbody></table>`;
+}
+function rzTopHtml(at) {
+  const DM = dmgMerge(Object.keys(DATA.chars || {}).filter((c) => Object.keys((DATA.chars[c] || {}).dmg || {}).length));
+  const key = (a) => a.map.includes("@") ? (a.md || "MD " + a.map.split("@")[1]) : "フィールド " + a.map;
+  const here = [...new Set(at.map(([, a]) => key(a)))];
+  let h = `<h3 style="margin:14px 2px 6px">この場所で受けやすい攻撃（全キャラ・全装備・最大ダメージ上位10）</h3>`;
+  const shown = here.filter((w) => DM[w]);
+  h += shown.map((w) => `<div class="panel"><div class="rz-m"><b>${esc(dmgPlace(w))}</b> <span class="muted">${Object.keys(DM[w]).length}種類の記録</span></div>${rzTopTable(DM[w], 10)}</div>`).join("");
+  const none = here.filter((w) => !DM[w]);
+  if (none.length) h += `<div class="rz-out">${none.map((w) => esc(dmgPlace(w))).join("、")} は、まだ受けた攻撃の記録がありません。</div>`;
+  const others = Object.keys(DM).filter((w) => !here.includes(w)).sort((a, b) => dmgPlace(a).localeCompare(dmgPlace(b), "ja"));
+  if (others.length) h += `<details class="panel" style="margin-top:8px"><summary><b>ほかの場所の記録</b> <span class="muted">（${others.length}か所。いない場所を調べるときの参考に、各場所の1位だけ出しています。開くと上位10）</span></summary>${others.map((w) => {
+    const [k, v] = Object.entries(DM[w]).sort((a, b) => b[1][2] - a[1][2])[0], [who, skill] = k.split("|"), [kd, el, tip] = rowKind(skill, v);
+    return `<details style="margin:4px 0"><summary><b>${esc(dmgPlace(w))}</b>　1位 ${esc(skill)} ${kindTag(kd, tip)}${eleTag(el)} <span class="muted">${esc(who)}</span>${mobTag(who)} <b>${fmtN(v[2])}</b></summary>${rzTopTable(DM[w], 10)}</details>`;
+  }).join("")}</details>`;
+  return h;
+}
 // 「いま」: MDにいるキャラの必要耐性(シート) + いまいるマップの公式情報 + このマップで実際に受けた攻撃(実測)
 function resistNowHtml(chars, now) {
   const at = chars.map((c) => [c, (DATA.chars[c] || {}).at]).filter(([, a]) => a && now - a.t < 6 * 3600).sort((a, b) => b[1].t - a[1].t);
@@ -426,6 +462,7 @@ function resistNowHtml(chars, now) {
   let h = `<div class="opts"><span>キャラのいる場所は、マップ移動の通信を読むたびに更新します（MDもフィールドも対象。画面は20秒ごとに確認）。MDにいるキャラには必要耐性（「MD耐性一覧」シートを編集すると反映）を、MD・フィールドどちらでも下に公式のマップ情報を出します。</span> <label title="オンにすると、いまいるマップの公式情報をまだ取り込んでいないとき、1回だけ自動で読み込みます（歯車のメニューでも入り切りできます）"><input type="checkbox" id="rzauto" ${mapAutoOn() ? "checked" : ""} onchange="mapAutoToggle()"> マップ自動読み込み</label></div>`;
   if (at.length) h += `<div class="rz-where">` + at.map(([c, a]) => `<span class="rz-chip ${a.map.includes("@") ? "md" : ""}">${esc(cn(c))}：${esc(a.map.includes("@") ? (a.md || a.map) : a.map)} <span class="muted">${ago(a.t)}</span></span>`).join("") + `</div>`;
   const inMd = at.filter(([, a]) => a.map.includes("@"));
+  h += rzGearChips(at.map(([c]) => c));
   const shown = new Set();
   for (const [c, a] of inMd) {
     const E = resistMatch(RZ.entries, a.map, a.md);
@@ -437,6 +474,7 @@ function resistNowHtml(chars, now) {
     } else h += `<div class="rz-out"><b>${esc(cn(c))}</b> がいるMD（${esc(a.md || a.map)}）はシートに見つかりませんでした。シートの「判定キー」に <b>${esc(a.map.replace(/^.*@/, ""))}</b>${a.md ? ` か <b>${esc(a.md)}</b>` : ""} を書き足してね。</div>`;
   }
   if (!inMd.length) h += `<div class="rz-out">${at.length ? "いまMDにいるキャラはいません。" : "まだ場所の記録がありません（Fox_MD_Trackerを起動したままMDに入ると出ます）。"}</div>`;
+  h += rzTopHtml(at);
   h += `<h3 style="margin:14px 2px 6px">いまいるマップ（公式サイトの情報）</h3><div id="rzmap" class="panel" style="padding:10px"></div>`;
   return h;
 }

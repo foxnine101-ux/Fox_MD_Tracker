@@ -697,8 +697,16 @@ class CharCore(object):
             chars[name] = {"cur": ch.get("cur_set") or "", "shadow": ch.get("cur_shadow") or "",
                            "missing": ch.get("missing") or [], "has_equip": bool(ch.get("equips")), "inv": "bag" in ch, "stale": bool(ch.get("eq_stale")), "moved": ch.get("eq_moved") or None,
                            "now": [self._item_view(it) for it in self._worn(ch)], "carry": self.carry_view(ch), "status": self._status_view(name, ch),
-                           "skills": ch.get("skills") or {}, "updated": ch.get("updated") or 0}
+                           "skills": ch.get("skills") or {}, "updated": ch.get("updated") or 0,
+                           "prof": self._safe_prof(ch)}
         return {"chars": chars, "sets": self.sets, "shadows": self.shadows, "unknown": self.unknown_items()}
+
+    def _safe_prof(self, ch):
+        """いま着ている装備の軽減のまとめ(スキルLv・精錬で変わる分も入れる)。耐性タブの「ボス耐性・一般耐性」で使う。出せなければ None。"""
+        try:
+            return self.items_profile(self._worn(ch), ch.get("skills"))
+        except Exception:
+            return None
 
     def set_item_name(self, iid, name):
         self._name_idx = None                       # 名前の表が変わる → 逆引きを作り直す
