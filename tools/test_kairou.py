@@ -127,6 +127,10 @@ JS = r"""
 const vm = require("vm"), fs = require("fs");
 const ctx = { TABS: [], TAB_GROUPS: {}, SETTINGS: {}, console };
 vm.createContext(ctx);
+// 入場日時の関数(krKey・krSameMd・krLastIn)は、週次・デイリーの表と共通にするため web/01_base.js にある(2026-12-13)
+const base = fs.readFileSync(process.argv[3], "utf8"), ba = base.indexOf("const krKey"), bb = base.indexOf("// キャラ c の グループ G の「また入れる時刻」");
+if (ba < 0 || bb < ba) throw new Error("01_base.js に krLastIn が見つかりません");
+vm.runInContext(base.slice(ba, bb), ctx);
 vm.runInContext(fs.readFileSync(process.argv[2], "utf8") + "\nObject.assign(this, { KR_SHEET_RE, krPeriod, krDay });", ctx);
 const j = (s) => Date.parse(s) / 1000;
 const out = {
@@ -157,7 +161,8 @@ with open(js, "w", encoding="utf-8") as f:
     f.write(JS)
 src = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "web", "35_kairou.js")
 try:
-    res = json.loads(subprocess.run(["node", js, src], capture_output=True, text=True, timeout=30).stdout)
+    base = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "web", "01_base.js")
+    res = json.loads(subprocess.run(["node", js, src, base], capture_output=True, text=True, timeout=30).stdout)
     for name, ok in res.items():
         check("画面: " + name, ok)
 except (OSError, ValueError, subprocess.SubprocessError) as e:

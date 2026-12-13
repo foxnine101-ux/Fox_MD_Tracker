@@ -5,6 +5,7 @@
   ・btn = 目印にする「+ − ≫ ●」のボタン列(灰色 0〜255・幅 w・高さ h)
   ・glyphs = 数字 0〜9 の形の見本(9行×6列の 0/1 を "0101.." の54文字に。1文字に複数の見本がある)
   ・道のり記録/画面の見本/ に溜まった画像で見本を増やすときは、古城側の truth/・labels.txt に写して build_digits.py → これを実行し直す
+    (labels.txt は「ファイル名 x y」の行 + # で始まる別の行の説明。2026-12-13 より前の行末の「# …」は、写す前に loc_share.clean_labels で直す: 古城の build_digits.py は f,x,y=l.split() で、行末の # があると壊れる)
 """
 import json, os, sys
 import numpy as np

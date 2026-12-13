@@ -52,6 +52,7 @@ import instance_check       # 別の場所の exe が動いていないか・自
 import ratorio_core         # ROラトリオHub(計算機)をフォークから取り込んで配る
 import loc_core             # 道のり記録(試験): MD の中のマップ移動・座標・被ダメを1行ずつ残す(この PC だけ)
 import screen_loc           # 画面の座標の読み取り(試験): ミニマップ下の座標を画面から読んで、通信の座標と比べる
+import loc_share            # 道のり記録からキャラ名などを抜いた「共有用の写し」を作る(古城の答え合わせのデータを渡す用)
 try:
     import char_core          # キャラのステ・装備を拾う(無くても動く)
 except Exception:
@@ -1757,6 +1758,15 @@ def start_live_server(core, lock, cfg):
                     MAPDB.forget(str(body["md"]))
                     print("[マップDB] 「{}」の表を消しました".format(body["md"]))
                 return self._send(200, json.dumps({"ok": MAPDB is not None}), "application/json; charset=utf-8")
+            if self.path.split("?")[0] == "/api/loc-share" and self._local_only():      # 道のり記録 → キャラ名などを抜いた共有用の写し(元は書きかえない)
+                try:
+                    n = int(self.headers.get("Content-Length") or 0)
+                    b = json.loads(self.rfile.read(min(n, 10000)).decode("utf-8") or "{}") if n else {}
+                    st = loc_share.make_share(LOC_DIR, os.path.join(DATA_HOME, "道のり記録_共有用"), images=bool(isinstance(b, dict) and b.get("images")))
+                    print("[道のり記録] 共有用の写しを作りました: 行{} キャラ{}人を p1.. に・捨てた項目{}".format(st["rows"], st["chars"], st["dropped_fields"]))
+                    return self._send(200, json.dumps(st, ensure_ascii=False), "application/json; charset=utf-8")
+                except Exception as e:
+                    return self._send(200, json.dumps({"err": str(e)}, ensure_ascii=False), "application/json; charset=utf-8")
             if self.path.split("?")[0] == "/api/muscle-test" and self._local_only():      # マッスルマーチ: 通知の試し打ち(Windows の通知が出るか確かめる)
                 tray_ = globals().get("TRAY")
                 ok = bool(tray_) and tray_.notify("通知のテストです。これが出ていれば、マッスルマーチの通知も出ます", "マッスルマーチ")
@@ -3154,7 +3164,8 @@ def main():
     try:
         LOC = loc_core.LocLog(LOC_DIR, core, mode=lambda: str(_view_value("locRec", "md")), log=print)
         if DMG is not None:
-            DMG.on_event = LOC.on_dmg                  # 被ダメ・状態異常・見かけたモンスターを、マップと座標つきで道のり記録にも残す
+            DMG.on_event = LOC.on_dmg                  # 被ダメ・状態異常・見かけたモンスター・ワープ NPC を、マップと座標つきで道のり記録にも残す
+        LOC.item_lookup = lambda k, i: CHARS.item_of(k, i) if CHARS is not None else 0      # 07FA(持ち物から消えた)の品を、消える前の持ち物の一覧から引く(古城用・@ のマップだけ)
     except Exception as e:
         print("[道のり記録] 使えません:", e)
         LOC = None

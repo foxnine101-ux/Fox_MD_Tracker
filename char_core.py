@@ -1568,6 +1568,18 @@ class CharCore(object):
         self.changed = True
         self.log("[倉庫] 倉庫から出した: {} ×{}(「{}」)".format(name, amt or 1, sl.get("title") or "?"))
 
+    def item_of(self, key, idx):
+        """接続 key のキャラの、持ち物の番号 idx の品のアイテム番号(分からなければ 0)。読むだけ(道のり記録が 07FA の品を調べる用。消える前に呼ぶ)。"""
+        self._key = key
+        ch = self._ch()
+        for x in ch.get("items") or []:
+            if x.get("index") == idx:
+                return int(x.get("itemId") or 0)
+        for x in (ch.get("equips") or []) + (ch.get("bag") or []):
+            if x.get("inventoryIndex") == idx:
+                return int(x.get("itemId") or 0)
+        return 0
+
     def _item_add(self, pkt):
         """0B41(持ち物に増えた)のうち、装備ではない品: 同じ番号の品があれば個数を足す、なければ足す。"""
         key = getattr(self, "_key", None)

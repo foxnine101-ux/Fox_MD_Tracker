@@ -121,17 +121,18 @@ def _old_key(md):
 QUEST_SEC = 120       # 入場制限のクエストが付いてからこの秒数のうちだけ、見出しの名前に使う
 
 
-def quest_hint(core, char):
+def quest_hint(core, char, since_min=0):
     """MD の名前(02CD)が空のときの見出し: そのキャラに少し前に付いた「…入場時間制限」のクエスト名から「…」の部分。
     例「ネバーエンドタワー　入場時間制限」→「ネバーエンドタワー」(2026-11-29 の動作ログ: 1階に入ったときに付く)。
-    週の2回目からは付かない(前の分が残っている)ので、見出しは1回目に覚えたものを使い続ける。core = md_core.MDCore。"""
+    週の2回目からは付かない(前の分が残っている)ので、見出しは1回目に覚えたものを使い続ける。core = md_core.MDCore。
+    since_min = クエストが付いた時刻がこれより前のものは使わない(前の MD に入ったときのクエストを取り違えない)。"""
     try:
         ch = core.chars.get(char) or {}
         now = core.now()
         best, bt = "", -1
         for qid, q in list((ch.get("quests") or {}).items()):
             t, s = core.title(qid), q.get("since") or 0
-            if "入場時間制限" in t and now - s <= QUEST_SEC and s > bt:
+            if "入場時間制限" in t and now - s <= QUEST_SEC and s > bt and s >= since_min:
                 best, bt = t, s
         return re.sub(r"[\s　]*入場時間制限.*$", "", best).strip()
     except Exception:
