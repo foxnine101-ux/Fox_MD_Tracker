@@ -525,7 +525,7 @@ class CharCore(object):
         for it in ch.get("equips") or []:
             if it.get("wear", 0) & COSTUME_BITS and not it.get("wear", 0) & ~COSTUME_BITS:
                 continue                              # 衣装は耐性に関係ない
-            _, de, r = self.item_attrs(it)
+            _, de, r = self.item_attrs(it, ch.get("skills"))
             armor = de or armor
             for e, v in r.items():
                 res[e] = res.get(e, 0) + v
@@ -597,8 +597,9 @@ class CharCore(object):
             c.update({"last": now, "status": status})   # このキャラが着ていたときの Lv・ステータス(最新)
             ch[key] = sid
 
-    def item_attrs(self, it):
-        """装備1つ(カード・エンチャ・ランダムOP込み)の 武器の属性・鎧の属性・属性耐性。"""
+    def item_attrs(self, it, skills=None):
+        """装備1つ(カード・エンチャ・ランダムOP込み)の 武器の属性・鎧の属性・属性耐性。
+        skills = そのキャラの覚えているスキル {スキル番号(文字): Lv}。スキルのLvで耐性が変わる装備(禁忌の魔導書など)の分に使う。"""
         ae, de, res = "", "", {}
         ids = [it.get("itemId")] + [c.get("id") for c in it.get("cards") or []]
         refine = it.get("refine", 0) or 0
@@ -611,6 +612,10 @@ class CharCore(object):
             for over, by, e, v in g.get("rr") or []:      # 精錬が over 以上なら v × (精錬÷by)。by=0 は1回だけ
                 if refine >= over:
                     res[e] = res.get(e, 0) + v * (refine // by if by else 1)
+            for sk, e, v in g.get("rs") or []:            # スキル sk を Lv 上げるごとに 属性 e の耐性 v(キャラのスキルの一覧が無ければ 0 とみなす)
+                lv = int((skills or {}).get(str(sk)) or 0)
+                if lv > 0:
+                    res[e] = res.get(e, 0) + v * lv
         for o in it.get("options") or []:
             oi, v = o.get("index"), o.get("value", 0)
             if oi in RANDOPT_RES:
@@ -637,14 +642,14 @@ class CharCore(object):
                     out[k] = out.get(k, 0) + v * (refine // by if by else 1)
         return out
 
-    def items_profile(self, items):
+    def items_profile(self, items, skills=None):
         """装備のあつまり(装備セットなど)の軽減のまとめ: {"armor": 鎧の属性("" = この中に鎧が無い), "res": {属性: %}, "x": {…}}"""
         armor, res, x = "", {}, {}
         for it in items or []:
             w = it.get("wear", 0)
             if w & COSTUME_BITS and not w & ~COSTUME_BITS:
                 continue
-            _, de, r = self.item_attrs(it)
+            _, de, r = self.item_attrs(it, skills)
             if w & 16:
                 armor = de or "無"
             elif de:
@@ -692,8 +697,16 @@ class CharCore(object):
             chars[name] = {"cur": ch.get("cur_set") or "", "shadow": ch.get("cur_shadow") or "",
                            "missing": ch.get("missing") or [], "has_equip": bool(ch.get("equips")), "inv": "bag" in ch, "stale": bool(ch.get("eq_stale")), "moved": ch.get("eq_moved") or None,
                            "now": [self._item_view(it) for it in self._worn(ch)], "carry": self.carry_view(ch), "status": self._status_view(name, ch),
-                           "skills": ch.get("skills") or {}, "updated": ch.get("updated") or 0}
+                           "skills": ch.get("skills") or {}, "updated": ch.get("updated") or 0,
+                           "prof": self._char_prof(ch)}
         return {"chars": chars, "sets": self.sets, "shadows": self.shadows, "unknown": self.unknown_items()}
+
+    def _char_prof(self, ch):
+        """いま着ている装備の軽減のまとめ(スキル・精錬で変わる分も入れる)。耐性タブの「いま」で使う。出せなければ None。"""
+        try:
+            return self.items_profile(self._worn(ch), ch.get("skills"))
+        except Exception:
+            return None
 
     def set_item_name(self, iid, name):
         self._name_idx = None                       # 名前の表が変わる → 逆引きを作り直す

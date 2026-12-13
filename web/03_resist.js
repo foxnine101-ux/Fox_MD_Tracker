@@ -419,6 +419,14 @@ function renderResist(chars, now) {
   if (RZ.view === "list") resistListInit(chars);
   if (RZ.view === "real") { const q = $("#rzq"); if (q) q.oninput = (e) => { RZ.qr = e.target.value; const pos = e.target.selectionStart; render(); const n = $("#rzq"); if (n) { n.focus(); n.setSelectionRange(pos, pos); } }; }
 }
+// MDにいるキャラの「いまの装備の耐性」。スキルのLv・精錬で変わる分(禁忌の魔導書の属性耐性など)も入れた目安。モンスターからの軽減はボスと一般を分けて出す
+function rzGearHtml(c) {
+  const p = (((DATA.equip || {}).chars || {})[c] || {}).prof;
+  if (!p) return "";
+  const res = Object.entries(p.res || {}).sort((a, b) => b[1] - a[1]).map(([e, v]) => `${eleTag(e)} ${v}%`).join(" ");
+  const x = p.x || {};
+  return `<div class="rz-m"><b>${esc(cn(c))}</b> のいまの装備の耐性: ${res || "なし"}　／　モンスターからの軽減: ボス ${x["ボス"] || 0}%・一般 ${x["一般"] || 0}%${p.armor ? `　／　鎧の属性 ${esc(p.armor)}` : ""}<span class="muted">（装備・カード・精錬・覚えているスキルの目安。ステータスで変わる分は未対応）</span></div>`;
+}
 // 「いま」: MDにいるキャラの必要耐性(シート) + いまいるマップの公式情報 + このマップで実際に受けた攻撃(実測)
 function resistNowHtml(chars, now) {
   const at = chars.map((c) => [c, (DATA.chars[c] || {}).at]).filter(([, a]) => a && now - a.t < 6 * 3600).sort((a, b) => b[1].t - a[1].t);
@@ -426,6 +434,7 @@ function resistNowHtml(chars, now) {
   let h = `<div class="opts"><span>いまMDにいるキャラの必要耐性を自動で出します（ツールがMDの出入りを送ってきたとき更新・20秒ごとに確認）。内容は「MD耐性一覧」シートを編集すると反映されます。</span> <label title="オンにすると、いまいるマップの公式情報をまだ取り込んでいないとき、1回だけ自動で読み込みます（歯車のメニューでも入り切りできます）"><input type="checkbox" id="rzauto" ${mapAutoOn() ? "checked" : ""} onchange="mapAutoToggle()"> マップ自動読み込み</label></div>`;
   if (at.length) h += `<div class="rz-where">` + at.map(([c, a]) => `<span class="rz-chip ${a.map.includes("@") ? "md" : ""}">${esc(cn(c))}：${esc(a.map.includes("@") ? (a.md || a.map) : a.map)} <span class="muted">${ago(a.t)}</span></span>`).join("") + `</div>`;
   const inMd = at.filter(([, a]) => a.map.includes("@"));
+  h += inMd.map(([c]) => rzGearHtml(c)).join("");
   const shown = new Set();
   for (const [c, a] of inMd) {
     const E = resistMatch(RZ.entries, a.map, a.md);
