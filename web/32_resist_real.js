@@ -87,7 +87,7 @@ function rzBreakdown(W) {
     const [kd, el] = kindOf(skill);
     if (el === "属性なし") continue;
     const m = (DATA.dmg_mobs || {})[who];
-    const boss = !m || m.boss === undefined || m.boss === null || m.boss === "" ? null : String(m.boss) === "1";      // ボス=true・一般=false・モンスターの情報が無い=null(不明)
+    const boss = !!m && String(m.boss) === "1";
     const parts = [];
     if (kd.startsWith("物理") && (v[6] || v[7])) {
       if (v[6]) parts.push(["物理・近接", v[6]]);
@@ -96,7 +96,7 @@ function rzBreakdown(W) {
       if (rest > 0) parts.push(["物理", rest]);
     } else parts.push([kd || "不明", v[1]]);
     for (const [kind, sum] of parts) {
-      const key = (el || "不明") + "|" + kind + "|" + (boss === null ? "?" : boss ? 1 : 0);
+      const key = (el || "不明") + "|" + kind + "|" + (boss ? 1 : 0);
       const x = map.get(key) || { ele: el || "不明", kind, boss, n: 0, sum: 0, max: 0, who: new Set() };
       const share = v[1] ? sum / v[1] : 1;                // 近接/遠距離の合計から、回数を比で割る
       x.n += v[0] * share; x.sum += sum; x.max = Math.max(x.max, v[2]); if (parts.length > 1) x.approx = true; x.who.add(who);
@@ -109,10 +109,10 @@ function rzBreakdown(W) {
 function rzBreakdownTable(W, opt = {}) {
   const B = rzBreakdown(W);
   if (!B.rows.length) return `<p class="hint">まだ受けた攻撃の記録がありません。</p>`;
-  return `<table class="dm-t"><thead><tr><th class="l">属性</th><th class="l">種類</th><th class="l">相手</th><th class="l" title="相手がボスモンスターか一般モンスターか。ボスと一般では装備の軽減(ボスからの耐性・一般からの耐性)が別になる">区分</th><th>回数</th><th>最大</th><th>平均</th><th title="この場所で受けた合計ダメージのうちの割合">割合</th></tr></thead><tbody>${
+  return `<table class="dm-t"><thead><tr><th class="l">属性</th><th class="l">種類</th><th class="l">相手</th><th>回数</th><th>最大</th><th>平均</th><th title="この場所で受けた合計ダメージのうちの割合">割合</th></tr></thead><tbody>${
     B.rows.slice(0, opt.limit || 99).map((x) => {
       const who = [...x.who];
-      return `<tr><td class="l">${eleTag(x.ele === "不明" ? "" : x.ele)}${x.ele === "不明" ? `<span class="muted">不明</span>` : ""}</td><td class="l">${kindTag(x.kind)}</td><td class="l" title="${esc(who.join("、"))}">${esc(who.slice(0, 2).join("、"))}${who.length > 2 ? ` <span class="muted">ほか${who.length - 2}</span>` : ""}</td><td class="l">${x.boss === null ? `<span class="muted" title="このモンスターの情報(ボスか一般か)がまだありません">不明</span>` : x.boss ? `<b style="color:#c0392b">ボス</b>` : "一般"}</td><td>${fmtN(Math.round(x.n))}</td><td class="dm-max" ${x.approx ? 'title="近接・遠距離に分けた行の最大は、その技全体の最大です"' : ""}>${fmtN(x.max)}${x.approx ? "*" : ""}</td><td>${x.n ? fmtN(Math.round(x.sum / x.n)) : "-"}</td><td>${B.total ? Math.round(x.sum * 100 / B.total) : 0}%</td></tr>`;
+      return `<tr><td class="l">${eleTag(x.ele === "不明" ? "" : x.ele)}${x.ele === "不明" ? `<span class="muted">不明</span>` : ""}</td><td class="l">${kindTag(x.kind)}</td><td class="l" title="${esc(who.join("、"))}">${x.boss ? `<b style="color:#c0392b">ボス</b> ` : ""}${esc(who.slice(0, 2).join("、"))}${who.length > 2 ? ` <span class="muted">ほか${who.length - 2}</span>` : ""}</td><td>${fmtN(Math.round(x.n))}</td><td class="dm-max" ${x.approx ? 'title="近接・遠距離に分けた行の最大は、その技全体の最大です"' : ""}>${fmtN(x.max)}${x.approx ? "*" : ""}</td><td>${x.n ? fmtN(Math.round(x.sum / x.n)) : "-"}</td><td>${B.total ? Math.round(x.sum * 100 / B.total) : 0}%</td></tr>`;
     }).join("")}</tbody></table>`;
 }
 // 「実測」画面: 場所ごとのカード(最近受けた順ではなく、記録の多い順)。MD名で耐性シートと突き合わせ、必要な耐性を併記
@@ -122,7 +122,7 @@ function renderResistReal(chars) {
   if (!places.length) return `<div class="rz-out">まだ被ダメの記録がありません。MDやフィールドで攻撃を受けると、属性・種類ごとに区分されてここにたまります。</div>`;
   const q = rnorm(RZ.qr || "");
   const shown = places.filter(([w]) => !q || rnorm(w).includes(q));
-  return `<p class="hint">被ダメの記録（この PC で実際に受けた攻撃）を、場所ごとに「属性 × 種類」で区分しています。属性はツールが技から出したもの、「公式」の数字とは別です。「区分」は相手がボスか一般か(ボスと一般は別の行に分けています)。</p>
+  return `<p class="hint">被ダメの記録（この PC で実際に受けた攻撃）を、場所ごとに「属性 × 種類」で区分しています。属性はツールが技から出したもの、「公式」の数字とは別です。</p>
     <p><input class="rz-q" id="rzq" placeholder="場所で検索" value="${esc(RZ.qr || "")}"></p>` +
     shown.map(([w, W, n]) => {
       const E = resistMatch(RZ.entries, "", w) || resistFind(RZ.entries, w);

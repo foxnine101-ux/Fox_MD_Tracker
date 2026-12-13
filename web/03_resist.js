@@ -340,7 +340,7 @@ table.eq-t td{text-align:left;padding:5px 6px;border-bottom:1px solid var(--line
 .ek-水{color:#1c7ed6;border-color:#1c7ed6}.ek-火{color:#e03131;border-color:#e03131}.ek-風{color:#2f9e44;border-color:#2f9e44}.ek-地{color:#a0662b;border-color:#a0662b}
 .ek-聖{color:#c99a06;border-color:#c99a06}.ek-闇{color:#7048e8;border-color:#7048e8}.ek-念{color:#9c36b5;border-color:#9c36b5}.ek-毒{color:#5c940d;border-color:#5c940d}
 .ek-不死{color:#495057;border-color:#495057}.ek-無{color:var(--muted)}
-.mob{margin-left:6px;white-space:nowrap;font-size:11px;color:var(--muted)}.mob .ek{font-size:11px;min-width:0;padding:0 3px}.mob .boss{color:#e03131;font-weight:700}
+.mob{margin-left:6px;white-space:nowrap;font-size:11px;color:var(--muted)}.mob .ek{font-size:11px;min-width:0;padding:0 3px}.mob .boss{color:#e03131;font-weight:700}.mob .norm{color:var(--muted)}
 .kd{font-size:12px;color:var(--muted)}.kd-魔法{color:#7048e8}.kd-固定{color:#c92a2a}
 .dm-st{display:flex;flex-wrap:wrap;gap:4px 8px;font-size:12px;margin:0 0 6px;align-items:center}
 .ail{border:1px solid var(--line);border-radius:999px;padding:1px 8px;background:var(--panel)}
@@ -419,22 +419,13 @@ function renderResist(chars, now) {
   if (RZ.view === "list") resistListInit(chars);
   if (RZ.view === "real") { const q = $("#rzq"); if (q) q.oninput = (e) => { RZ.qr = e.target.value; const pos = e.target.selectionStart; render(); const n = $("#rzq"); if (n) { n.focus(); n.setSelectionRange(pos, pos); } }; }
 }
-// MDにいるキャラの「いまの装備の耐性」。スキルのLv・精錬で変わる分(禁忌の魔導書の属性耐性など)も入れた目安。モンスターからの軽減はボスと一般を分けて出す
-function rzGearHtml(c) {
-  const p = (((DATA.equip || {}).chars || {})[c] || {}).prof;
-  if (!p) return "";
-  const res = Object.entries(p.res || {}).sort((a, b) => b[1] - a[1]).map(([e, v]) => `${eleTag(e)} ${v}%`).join(" ");
-  const x = p.x || {};
-  return `<div class="rz-m"><b>${esc(cn(c))}</b> のいまの装備の耐性: ${res || "なし"}　／　モンスターからの軽減: ボス ${x["ボス"] || 0}%・一般 ${x["一般"] || 0}%${p.armor ? `　／　鎧の属性 ${esc(p.armor)}` : ""}<span class="muted">（装備・カード・精錬・覚えているスキルの目安。ステータスで変わる分は未対応）</span></div>`;
-}
 // 「いま」: MDにいるキャラの必要耐性(シート) + いまいるマップの公式情報 + このマップで実際に受けた攻撃(実測)
 function resistNowHtml(chars, now) {
   const at = chars.map((c) => [c, (DATA.chars[c] || {}).at]).filter(([, a]) => a && now - a.t < 6 * 3600).sort((a, b) => b[1].t - a[1].t);
   const ago = (t) => { const s = now - t; return s < 60 ? "いま" : s < 3600 ? `${Math.floor(s / 60)}分前` : `${Math.floor(s / 3600)}時間前`; };
-  let h = `<div class="opts"><span>いまMDにいるキャラの必要耐性を自動で出します（ツールがMDの出入りを送ってきたとき更新・20秒ごとに確認）。内容は「MD耐性一覧」シートを編集すると反映されます。</span> <label title="オンにすると、いまいるマップの公式情報をまだ取り込んでいないとき、1回だけ自動で読み込みます（歯車のメニューでも入り切りできます）"><input type="checkbox" id="rzauto" ${mapAutoOn() ? "checked" : ""} onchange="mapAutoToggle()"> マップ自動読み込み</label></div>`;
+  let h = `<div class="opts"><span>キャラのいる場所は、マップ移動の通信を読むたびに更新します（MDもフィールドも対象。画面は20秒ごとに確認）。MDにいるキャラには必要耐性（「MD耐性一覧」シートを編集すると反映）を、MD・フィールドどちらでも下に公式のマップ情報を出します。</span> <label title="オンにすると、いまいるマップの公式情報をまだ取り込んでいないとき、1回だけ自動で読み込みます（歯車のメニューでも入り切りできます）"><input type="checkbox" id="rzauto" ${mapAutoOn() ? "checked" : ""} onchange="mapAutoToggle()"> マップ自動読み込み</label></div>`;
   if (at.length) h += `<div class="rz-where">` + at.map(([c, a]) => `<span class="rz-chip ${a.map.includes("@") ? "md" : ""}">${esc(cn(c))}：${esc(a.map.includes("@") ? (a.md || a.map) : a.map)} <span class="muted">${ago(a.t)}</span></span>`).join("") + `</div>`;
   const inMd = at.filter(([, a]) => a.map.includes("@"));
-  h += inMd.map(([c]) => rzGearHtml(c)).join("");
   const shown = new Set();
   for (const [c, a] of inMd) {
     const E = resistMatch(RZ.entries, a.map, a.md);
