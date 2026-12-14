@@ -150,6 +150,40 @@ HISTORY_MAX = 300
 MAP_NAME_OK = re.compile(r"[A-Za-z0-9_@.\-]{2,24}")      # マップ名として正しい形(英数字・_・@)
 
 
+def _merge_extra(merged, top, low):
+    """同じキャラの記録を2つまとめるとき、足していく記録(納品・マッスルマーチ・アニバ)は両方を合わせる。top = 最後に見た方。"""
+    a, b = low.get("deliv"), top.get("deliv")
+    if a and b:
+        seen = {(d.get("t"), d.get("id"), d.get("n")): d for d in a + b}
+        merged["deliv"] = sorted(seen.values(), key=lambda d: d.get("t") or 0)[-300:]
+    a, b = low.get("muscle"), top.get("muscle")
+    if a and b:
+        hist = {h.get("cycle"): h for h in a.get("hist", [])}
+        hist.update({h.get("cycle"): h for h in b.get("hist", [])})
+        both = {h.get("cycle") for h in a.get("hist", [])} & {h.get("cycle") for h in b.get("hist", [])}
+        items = dict(a.get("items") or {})
+        for k, v in (b.get("items") or {}).items():
+            items[k] = items.get(k, 0) + v
+        n = a.get("n", 0) + b.get("n", 0) - len(both)
+        exp = a.get("exp", 0) + b.get("exp", 0)
+        for h in a.get("hist", []):
+            if h.get("cycle") in both:      # 同じ回が両方にある分は、二重に足さない
+                exp -= h.get("exp", 0)
+                for k, v in (h.get("items") or {}).items():
+                    items[k] = items.get(k, 0) - v
+        merged["muscle"] = {"n": n, "exp": exp, "hist": sorted(hist.values(), key=lambda h: h.get("cycle") or 0)[-300:],
+                            "items": {k: v for k, v in items.items() if v > 0}}
+    a, b = low.get("anniv"), top.get("anniv")
+    if a and b:
+        seen = dict(a.get("seen") or {})
+        for k, t in (b.get("seen") or {}).items():
+            seen[k] = min(t, seen.get(k, t))
+        gone = dict(a.get("gone") or {})
+        gone.update(b.get("gone") or {})
+        held = {str(q) for q in merged.get("quests") or {}}
+        merged["anniv"] = {"seen": seen, "gone": {k: v for k, v in gone.items() if k not in held}}
+
+
 def cstr(b):
     b = b.split(b"\x00", 1)[0]
     try:
@@ -411,6 +445,7 @@ class MDCore(object):
                 merged = dict(low)
                 merged.update(top)
                 merged["quests"] = qs
+                _merge_extra(merged, top, low)
                 self.chars[new] = merged
         if old in self.char_info:
             io_, in_ = self.char_info.pop(old), self.char_info.get(new) or {}
@@ -678,6 +713,8 @@ class MDCore(object):
             return
         if op in (OP_QUEST_ADD, OP_QUEST_ADD_OLD):
             qid, act, qnow, end = struct.unpack_from("<IBII", pkt, 2)
+            if c["batch"] is not None:
+                c["batch"].add(qid)      # 一覧のまとめ待ちの間に届いた追加は、一覧に無くても「消えた」にしない
             self._queue(key, c, ("add", (qid, act, qnow, end), now))
             return
         if op == OP_QUEST_DEL:

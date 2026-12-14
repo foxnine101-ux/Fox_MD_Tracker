@@ -149,6 +149,8 @@ class Ledger(object):
         try:
             store_guard.write_text(self.path, data)
         except OSError as e:
+            with self.lock:
+                self._dirty = True          # 次の回でもう一度書く
             self.log("[家計簿] 保存できませんでした: {}".format(e))
 
     # ---------- 通信 ----------

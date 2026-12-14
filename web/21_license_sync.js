@@ -24,8 +24,9 @@ async function load(quiet) {      // quiet = 自動の読み直し。前と同�
   try {
     const j = await api("GET");
     const sig = JSON.stringify([Object.assign({}, j.data, { updated: 0 }), j.settings || {}]);    // updated は毎回変わる(現在時刻)ので比べない。設定も含める
-    const same = quiet && DATA && sig === LOAD_SIG;
-    LOAD_SIG = sig;
+    const typing = quiet && DATA && document.activeElement && document.activeElement.matches("input.rz-q");      // 耐性タブの欄に入力中は描き直さない(欄を離れたあとの読み直しで描く)
+    const same = typing || (quiet && DATA && sig === LOAD_SIG);
+    if (!typing) LOAD_SIG = sig;
     DATA = j.data;
     if (!saveTimer && !SAVING) SETTINGS = j.settings || {};   // 保存待ちのあいだは手元の設定を使う(並びが一瞬戻らないように)
     $("#login").hidden = true; $("#app").hidden = false;
