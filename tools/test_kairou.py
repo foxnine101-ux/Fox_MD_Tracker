@@ -143,7 +143,7 @@ const out = {
   siegeNoon: ctx.krNextSiege(j("2026-12-16T12:00:00+09:00")) === j("2026-12-16T15:00:00+09:00"),
   siegeEve: ctx.krNextSiege(j("2026-12-16T15:00:00+09:00")) === j("2026-12-16T22:30:00+09:00"),
   siegeNight: ctx.krNextSiege(j("2026-12-16T23:00:00+09:00")) === j("2026-12-17T15:00:00+09:00"),
-  tab: ctx.TABS.some((t) => t[0] === "kairou") && ctx.TAB_GROUPS.kairou.length === 4,
+  tab: ctx.TABS.some((t) => t[0] === "kairou") && ctx.TAB_GROUPS.kairou.length === 5,
   sheetOk: ctx.KR_SHEET_RE.test("https://docs.google.com/spreadsheets/d/abcDEF_123-x/edit#gid=0"),
   sheetNg: !ctx.KR_SHEET_RE.test("https://evil.example/spreadsheets/d/x") && !ctx.KR_SHEET_RE.test("javascript:alert(1)"),
 };
@@ -154,6 +154,16 @@ out.lastEntered = vm.runInContext("krLastIn", ctx)("A", G) === 200;
 out.lastHistory = vm.runInContext("krLastIn", ctx)("B", G) === 300;
 out.lastNone = vm.runInContext("krLastIn", ctx)("C", G) === 0;
 out.sameMd = vm.runInContext("krSameMd", ctx)("深淵の回廊　（ハード）", "深淵の回廊") && !vm.runInContext("krSameMd", ctx)("", "深淵の回廊");
+// 討伐の報告回数: 火曜12:00 からの分だけを数え、手の直しを足す(期間の合計は別)
+const now = j("2026-12-23T10:00:00+09:00"), ev = [
+  { k: "report", acc: "1", t: j("2026-12-16T20:00:00+09:00"), n: 100 },
+  { k: "report", acc: "1", t: j("2026-12-22T12:00:00+09:00"), n: 100 },
+  { k: "report", acc: "1", t: j("2026-12-22T13:00:00+09:00"), n: 1000 },
+  { k: "gain", acc: "1", t: j("2026-12-22T13:00:00+09:00"), n: 5 },
+  { k: "report", acc: "2", t: j("2026-12-22T13:00:00+09:00"), n: 100 }];
+ctx.SETTINGS.kairouHuntAdj = { "w20261222|1": 3 };
+const hc = vm.runInContext("krHuntCount", ctx)(ev, "1", now);
+out.huntWeek = hc.n === 5 && hc.left === 170 && hc.total === 3 && hc.key === "w20261222|1";
 console.log(JSON.stringify(out));
 """
 js = os.path.join(T, "t.js")

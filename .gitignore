@@ -41,6 +41,11 @@ GitHubトークン.txt
 # 回廊タブの参加予定(MD予定ボットの合言葉が入る)
 回廊の連携.json
 回廊の連携.json.tmp
+# 回廊の討伐報告・硬貨の記録と、実機の通信の記録(この PC だけ)
+回廊の硬貨.json
+回廊の硬貨.json.tmp
+回廊の記録.txt
+回廊の記録.txt.1
 
 # Divine Pride の API キー(開発者の手元だけ)
 api.txt

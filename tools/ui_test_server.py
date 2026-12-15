@@ -21,7 +21,7 @@ a = ap.parse_args()
 import md_tracker as mt, md_core, char_core, dmg_core
 T = tempfile.mkdtemp(prefix="fox_ui_")
 for k in ("CONFIG_FILE", "STATE_FILE", "CHAR_STATE_FILE", "DMG_FILE", "SKILL_FIX_FILE", "DMG_RAW_FILE", "LOG_FILE", "ACCOUNTS_FILE",
-          "NYAR_FIX_FILE", "SERVERS_FILE", "VIEW_SETTINGS_FILE", "ITEM_FIX_FILE", "SIM_CHARS_FILE", "OFFICIAL_FILE", "SANDBAG_FILE", "LANTERN_FILE", "MARKET_FILE", "SHARED_FILE", "LEDGER_FILE", "KAIROU_FILE"):
+          "NYAR_FIX_FILE", "SERVERS_FILE", "VIEW_SETTINGS_FILE", "ITEM_FIX_FILE", "SIM_CHARS_FILE", "OFFICIAL_FILE", "SANDBAG_FILE", "LANTERN_FILE", "MARKET_FILE", "SHARED_FILE", "LEDGER_FILE", "KAIROU_FILE", "COIN_FILE", "COIN_LOG_FILE"):
     if hasattr(mt, k):
         setattr(mt, k, os.path.join(T, os.path.basename(getattr(mt, k))))
 if a.data:      # 計算機のスロット・家計簿も、本物の写しを一時フォルダに入れて読む(本物のファイルは書かない)
@@ -81,6 +81,18 @@ if os.environ.get("FOX_SEED_KAIROU"):      # 回廊タブの参加予定の見�
                                                       "days": [{"day": d, "time": "22:30" if i == 3 else "21:00", "count": len(_nm[i]), "names": _nm[i]} for i, d in enumerate(_ds)]}]}},
               open(mt.KAIROU_FILE, "w", encoding="utf-8"), ensure_ascii=False)
 mt.KAIROU = kairou_core.Kairou(mt.KAIROU_FILE, log=print)
+import coin_core
+mt.COIN = coin_core.CoinLog(mt.COIN_FILE, md=core, chars=mt.CHARS, logfile=mt.COIN_LOG_FILE, log=print)
+if os.environ.get("FOX_SEED_COIN"):      # 回廊タブの討伐報告・硬貨の見本(作りもの)
+    _n = next(iter(mt.CHARS.chars), "テスト")
+    core._char(_n)["seen"] = int(time.time())
+    core.char_info.setdefault(_n, {}).setdefault("account", 2000001)
+    _a = str((core.char_info.get(_n) or {}).get("account") or "?")
+    _t = int(time.time())
+    mt.COIN.events = [{"t": _t - 5000, "acc": _a, "char": _n, "k": "report", "n": 100, "map": "pab_camp"},
+                      {"t": _t - 3000, "acc": _a, "char": _n, "k": "report", "n": 1000, "map": "pab_camp"},
+                      {"t": _t - 1000, "acc": _a, "char": _n, "k": "use", "n": 500, "map": "pab_camp"}]
+    mt.CHARS.chars.setdefault(_n, {}).update(items=[{"index": 1, "itemId": 25749, "count": 600}], items_t=_t)
 import ledger_core
 mt.LEDGER = ledger_core.Ledger(mt.LEDGER_FILE, chars=mt.CHARS, md=core, log=print)
 if os.environ.get("FOX_SEED_INV"):      # 家計簿の見本

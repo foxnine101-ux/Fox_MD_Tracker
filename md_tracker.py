@@ -41,6 +41,7 @@ import market_core          # 相場(公式ツールの露店の取引履歴。�
 import zatta_core           # 身内の共有相場(RO相場自動記録が貯めたもの)を受け取るだけ
 import ledger_core          # 家計簿(ゼニーの増減と動いた品。この PC だけ)
 import kairou_core          # 深淵の回廊タブの参加予定(MD予定ボットの日付の募集を読むだけ)
+import coin_core            # 深淵の回廊: 討伐クエストの報告回数と亡国の硬貨(+まだ分からない通信の実機の記録)
 import death_probe          # 死亡の合図の調査(直近10秒の通信を、死んだかもしれないときだけ 死亡調査.txt に書く。この PC だけ)
 import md_core
 import muscle_core         # マッスルマーチ(24th)の20分サイクルと通知のタイミング
@@ -71,6 +72,8 @@ DMG_FILE = os.path.join(DATA_HOME, "被ダメ記録.json")
 MARKET_FILE = os.path.join(DATA_HOME, "相場.json")      # 相場(露店の取引履歴。この PC だけ。配らない)
 LEDGER_FILE = os.path.join(DATA_HOME, "家計簿.json")      # 家計簿(この PC だけ)
 KAIROU_FILE = os.path.join(DATA_HOME, "回廊の連携.json")      # 回廊タブの参加予定: MD予定ボットの住所・合言葉・受け取った分(この PC だけ・同期しない)
+COIN_FILE = os.path.join(DATA_HOME, "回廊の硬貨.json")      # 討伐クエストの報告と亡国の硬貨の増減(この PC だけ)
+COIN_LOG_FILE = os.path.join(DATA_HOME, "回廊の記録.txt")      # 回廊の通信を実機で調べる記録(この PC だけ・回廊の期間だけ)
 SHARED_FILE = os.path.join(DATA_HOME, "共有相場.json")      # 身内の共有相場(受け取ったもの。この PC だけ)
 LOC_DIR = os.path.join(DATA_HOME, "道のり記録")      # 道のり記録(日ごとの .jsonl と、画面の見本/)。この PC だけ。どこにも送らない
 OFFICIAL_FILE = os.path.join(DATA_HOME, "公式モンスター.json")      # RO公式ツールから集めたモンスター情報(この PC だけ。配らない)
@@ -790,6 +793,9 @@ def repair_specs(core, lock):
     if KAIROU is not None:
         fts.append(RC.Feature("kairou", "回廊タブの参加予定", [
             S(KAIROU_FILE, label="回廊の連携.json", validate=_is_dict, resave=KAIROU.save, reload=KAIROU.load)]))
+    if COIN is not None:
+        fts.append(RC.Feature("coin", "回廊の討伐報告・亡国の硬貨", [
+            S(COIN_FILE, label="回廊の硬貨.json", validate=_is_dict, resave=locked(lambda: COIN.save(force=True)), reload=COIN.load)]))
 
     def official_custom(fix):
         out = []
@@ -1553,6 +1559,10 @@ def start_live_server(core, lock, cfg):
                 if "fetch=1" in self.path:
                     KAIROU.refresh()
                 return self._send(200, json.dumps(KAIROU.view(), ensure_ascii=False), "application/json; charset=utf-8")
+            if path == "/api/coin" and self._local_only():         # 回廊タブの討伐報告・亡国の硬貨
+                with lock:
+                    out = json.dumps(COIN.view() if COIN is not None else {"off": True}, ensure_ascii=False)
+                return self._send(200, out, "application/json; charset=utf-8")
             if path == "/api/inv" and self._local_only():          # インベントリ(持ち物と倉庫)。タブを開いたときだけ読む
                 with lock:
                     out = CHARS.inv_view() if CHARS is not None else {"chars": {}, "stores": {}, "names": {}}
@@ -2443,6 +2453,13 @@ class _Scanner(gp.StreamScanner):
                     STATS["errors"] += 1
                     if STATS["errors"] <= 5:
                         print("[家計簿] 解析エラー", repr(e))
+            if COIN is not None:                      # 回廊の硬貨は char_core より先に(消えた品の番号を、消える前の持ち物から引く)
+                try:
+                    COIN.feed(self.key, pkt)
+                except Exception as e:
+                    STATS["errors"] += 1
+                    if STATS["errors"] <= 5:
+                        print("[回廊] 硬貨の解析エラー", repr(e))
             if CHARS is not None:
                 try:
                     CHARS.feed(self.key, pkt)
@@ -2505,6 +2522,7 @@ MARKET = None  # market_core.Market
 SHARED = None  # zatta_core.Shared(身内の共有相場)
 LEDGER = None  # ledger_core.Ledger(家計簿)
 KAIROU = None  # kairou_core.Kairou(回廊タブの参加予定)
+COIN = None    # coin_core.CoinLog(回廊の討伐報告・亡国の硬貨)
 PROBE = None   # death_probe.DeathProbe(死亡の合図の調査)
 
 
@@ -2672,7 +2690,7 @@ def records_apply(core, remote, mode, dmg=False):
 
 def save_all(core, lock):
     """終了のときの保存。MD・被ダメ・キャラを1つずつ書く(1つ失敗しても残りは書く。保存は間をあけているので、終了時が最後の頼り)"""
-    for nm, fn in (("MD の記録", lambda: save_state(core)), ("被ダメ", save_dmg), ("キャラ", save_chars)):
+    for nm, fn in (("MD の記録", lambda: save_state(core)), ("被ダメ", save_dmg), ("キャラ", save_chars), ("回廊の硬貨", lambda: COIN is not None and COIN.save())):
         try:
             with lock:
                 fn()
@@ -3262,6 +3280,13 @@ def main():
     except Exception as e:
         print("[回廊] 使えません:", e)
         KAIROU = None
+    global COIN
+    try:
+        COIN = coin_core.CoinLog(COIN_FILE, md=core, chars=CHARS, logfile=COIN_LOG_FILE, log=print)
+        COIN.blocked = lambda: store_guard.blocked(COIN_FILE)
+    except Exception as e:
+        print("[回廊] 硬貨の記録は使えません:", e)
+        COIN = None
     global SHARED
     try:
         SHARED = zatta_core.Shared(SHARED_FILE, key=lambda: LIC.data_key("zatta") if LIC is not None else "", log=print,
@@ -3611,6 +3636,13 @@ def run_loop(core, lock, cfg, stop):
             if PROBE is not None:
                 with lock:
                     PROBE.flush_due()
+            if COIN is not None:                      # 硬貨の所持数の推移を見て、変わっていれば保存
+                try:
+                    with lock:
+                        COIN.sample()
+                        COIN.save()
+                except Exception as e:
+                    print("[回廊] 硬貨の記録を保存できませんでした:", e)
             if DMG is not None and DMG.changed and time.time() - last_dmg_save > 30:
                 with lock:
                     DMG.changed = False
