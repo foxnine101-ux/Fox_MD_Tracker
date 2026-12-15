@@ -134,6 +134,50 @@ check("時間制限の間の 破棄+経験値 は数えない", reps(cl), [("農
 step(cl, 1000, qdel(97706), qexp(100))
 check("時間制限が切れたあとは数える", len(reps(cl)), 2)
 
+# ---- 受注・途中・報告・持ち越し ----
+def act(cl):
+    return {(v["area"], v["how"]) for v in cl.active.get(NAME, {}).values()}
+
+
+def prog(qid, ident, need, got):
+    return struct.pack("<HHH", 0x09FA, 18, 1) + struct.pack("<IIHH", qid, ident, need, got)
+
+
+md, chars, cl = new("u")
+step(cl, 0, qlist([(97704, 0), (97720, 0), (501, 0)]))
+check("前から受けていた依頼を一覧で拾う(シキナは入れない)", act(cl), {("庭園", "list")})
+check("受けただけでは報告にしない", reps(cl), [])
+step(cl, 60, qadd(97714, 0))
+check("受けた通信で拾う", act(cl), {("庭園", "list"), ("農場", "add")})
+step(cl, 5, prog(97714, 7, 200, 35))
+check("途中の討伐数", cl.active[NAME]["97714"]["prog"], {"7": [35, 200]})
+step(cl, 5, prog(97714, 7, 200, 999), struct.pack("<HH", 0x09FA, 5) + b"x")
+check("形や値が合わない更新は読まない", cl.active[NAME]["97714"]["prog"], {"7": [35, 200]})
+cl.save()
+md2, chars2, cl2 = new("u")
+check("起動し直しても受注中が残る(持ち越し)", act(cl2), {("庭園", "list"), ("農場", "add")})
+step(cl2, 700000, qlist([(97704, 0)]), qlist([(97714, 0)]))
+step(cl2, 10, qdel(1))
+check("分かれて届く一覧はまとめて見る(週をまたいでも残る)", {a for a, _ in act(cl2)}, {"庭園", "農場"})
+step(cl2, 60, qdel(97704), qadd(F, NOW[0] + 1200), qexp(100))
+check("持ち越した依頼の報告は、報告した週の1件", (reps(cl2), {a for a, _ in act(cl2)}), ([("庭園", "flag")], {"農場"}))
+step(cl2, 60, qlist([(501, 0)]))
+step(cl2, 10, qdel(1))
+check("見ていない間に無くなった依頼は外す(報告には数えない)", (act(cl2), len(reps(cl2))), (set(), 1))
+step(cl2, 60, qadd(97705, 0))
+step(cl2, 60, struct.pack("<HHI", 0x0AFF, 9, 3) + b"x", qdel(1))
+step(cl2, 10, qdel(1))
+check("読めない一覧では消さない", {a for a, _ in act(cl2)}, {"祭祀場"})
+
+md, chars, cl = new("v")
+step(cl, 0, qadd(97714, 0))
+cl.rename_char(NAME, NAME + "@新")
+check("キャラの付けかえに受注中も付いていく", (list(cl.active), list(cl.active[NAME + "@新"])), ([NAME + "@新"], ["97714"]))
+md, chars, cl = new("v2")
+for i in range(50):
+    step(cl, 1, prog(97714, 7, 200, i))
+check("討伐数の更新の記録は最初の5件だけ", open(cl.logfile, encoding="utf-8").read().count("討伐数の更新"), 5)
+
 # ---- ログイン時の一覧 ----
 md, chars, cl = new("b")
 end = NOW[0] + 600

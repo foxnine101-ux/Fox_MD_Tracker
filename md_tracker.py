@@ -356,6 +356,8 @@ def on_char_rename(old, new):
         CHARS.rename_char(old, new)
     if DMG is not None:
         DMG.rename_char(old, new)
+    if COIN is not None:
+        COIN.rename_char(old, new)
 
 
 def merge_server_records(core, old, new):
@@ -370,12 +372,16 @@ def merge_server_records(core, old, new):
         names |= set(k for k in CHARS.chars if fix(k) != k)
     if DMG is not None:
         names |= set(k for d in (DMG.stats, DMG.gstats, DMG.ails, DMG.acts) for k in d if fix(k) != k)
+    if COIN is not None:
+        names |= set(k for k in COIN.active if fix(k) != k)
     for n in sorted(names):
         core.rename_char(n, fix(n))
         if CHARS is not None:
             CHARS.rename_char(n, fix(n))
         if DMG is not None:
             DMG.rename_char(n, fix(n))
+        if COIN is not None:
+            COIN.rename_char(n, fix(n))
     for side, n in list(core.currents.items()):
         core.currents[side] = fix(n)
     for c in core.conn.values():
@@ -525,6 +531,8 @@ def rename_char_everywhere(core, old, new):
         DMG.rename_char(old, new)
     if LEDGER is not None:
         LEDGER.rename_char(old, new)
+    if COIN is not None:
+        COIN.rename_char(old, new)
     for side, n in list(core.currents.items()):
         if n == old:
             core.currents[side] = new

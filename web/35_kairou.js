@@ -198,6 +198,11 @@ function krRenderCoin(chars, now) {
     h += `<td class="cell">${H ? `<b>${H.total.toLocaleString()}</b>${where ? `<span class="when">${esc(where)}</span>` : ""}` : `<span class="none">ー</span>`}</td><td class="cell">${sum(["gain"]).toLocaleString()}</td><td class="cell">${sum(["use"]).toLocaleString()}</td></tr>`;
   }
   h += `</tbody></table></div></div><p class="hint">所持数は、持ち物の一覧（ログインで届く）と開いた倉庫の分です。カートと、一覧を受け取っていないキャラの分は入りません。</p>`;
+  // 受注中(まだ報告していない依頼)
+  const act = Object.entries(D.active || {}).flatMap(([nm, v]) => Object.values(v).map((x) => Object.assign({ nm }, x))).sort((x, y) => x.nm.localeCompare(y.nm) || x.since - y.since);
+  h += `<details class="panel evbox" open><summary><b>受注中の依頼（未報告）</b><span class="evmeta">クエストの通信で見た管理官の依頼。週をまたいで持ち越した分も出ます</span></summary>`;
+  h += act.length ? `<div class="tablewrap"><table><thead><tr><th class="char evq">キャラ</th><th>エリア</th><th>見た日時</th><th>討伐数（最後に見た値）</th></tr></thead><tbody>${act.map((x) => `<tr><td class="char evq">${esc(cn(x.nm))}</td><td class="evk">${esc(x.area)}</td><td class="evk">${when(x.since)}<span class="when">${x.how === "add" ? "受けた" : "一覧にあった"}</span></td><td class="evk">${x.prog ? Object.values(x.prog).map(([g, n]) => `${g}/${n}`).join("・") : "ー"}</td></tr>`).join("")}</tbody></table></div>` : `<p class="hint" style="margin:6px 12px">受注中の依頼は見ていません(マップを移動すると一覧が届きます)。</p>`;
+  h += `</details>`;
   // エリア別
   const rep = ev.filter((e) => e.k === "report");
   h += `<details class="panel evbox" open><summary><b>エリア別の報告</b><span class="evmeta">硬貨の枚数は公式の表で分かる分だけ(参考)</span></summary><div class="tablewrap"><table><thead><tr><th class="char evq">エリア</th><th>1回の硬貨（公式）</th><th>報告した回数</th></tr></thead><tbody>`;
