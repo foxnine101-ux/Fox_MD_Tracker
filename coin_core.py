@@ -6,6 +6,8 @@
 - 報告の判定(実機で未確認)。硬貨は使わない(ほかのことでも増減するため):
   A. 「討伐報告時間制限」(123605)のクエストが立つ = 報告した。ログイン時の一覧に残っていれば、止まっていた間の報告も拾う
   B. A が来ないときの予備: 討伐依頼(97704〜97714)が消え、前後 SIGNAL_SEC 秒にクエストの経験値が来る(破棄は経験値が無いので数えない)
+- シキナの討伐依頼(97720〜97723)は 175 回に数えない。クエスト表では報告先が管理官ではなくシキナ(王墓の前のストーリーの、各5匹の依頼)で、
+  公式の「175回まで」は管理官の討伐クエストのページの文。ただし何も残らないと分からないので、消えたことは "shikina" として別に残す(破棄と区別しない)。
   番号は Resi のクライアントのクエスト表(2026-11-24 の版)から。新しい番号が増えても拾えるように、クエスト名でも見分ける。
 """
 import json
@@ -21,6 +23,8 @@ COIN_IDS = {25749}                 # 亡国の硬貨(同梱の名前表)。今�
 COIN_NAME = "亡国の硬貨"            # 名前がぴったり同じ番号も数える((2016S1) などの昔の硬貨は数えない)
 HUNT_AREAS = dict(zip(range(97704, 97715), ("庭園", "祭祀場", "回廊", "旧市街地", "表層庭園", "表層回廊", "森林", "渓谷", "草原", "洞窟", "農場")))
 HUNT_RE = re.compile(r"^深淵の回廊[ 　]討伐依頼（(.+?)）")      # シキナの依頼(97720〜)は報告先が違うので含めない
+SHIKINA_AREAS = dict(zip(range(97720, 97724), ("庭園", "祭祀場", "回廊", "旧市街地")))
+SHIKINA_RE = re.compile(r"^深淵の回廊[ 　]シキナの討伐依頼（(.+?)）")
 FLAG_QID = 123605                  # 深淵の回廊 討伐報告時間制限
 FLAG_TITLE = "深淵の回廊 討伐報告時間制限"
 FLAG_SEC = 1200                    # 表の説明: 報告してから20分
@@ -83,7 +87,7 @@ class CoinLog(object):
     def _state(self, key, name):
         s = self.conn.get(key)
         if s is None or (name and s["name"] and s["name"] != name):      # 別のキャラになった接続の記録は持ち越さない
-            s = self.conn[key] = {"name": name, "idx": {}, "hunt": None, "exp_t": None, "rep": None, "late": None, "move_t": None, "last": None}
+            s = self.conn[key] = {"name": name, "idx": {}, "hunt": None, "exp_t": None, "rep": None, "shikina": None, "late": None, "move_t": None, "last": None}
         if name:
             s["name"] = name
         return s
@@ -172,6 +176,7 @@ class CoinLog(object):
             qid = struct.unpack_from("<I", pkt, 2)[0]
             area = self.hunt_area(qid)
             if area is None:
+                self._shikina(s, qid, now, acc, name, mapname)
                 return False
             e = s["rep"]
             if e is not None and now - e["t"] <= SIGNAL_SEC and "qid" not in e:      # フラグが先に届いた報告に、エリアを足す
@@ -202,6 +207,27 @@ class CoinLog(object):
         m = HUNT_RE.match(self._title(qid) or "")
         return m.group(1) if m else None
 
+    def shikina_area(self, qid):
+        """シキナの討伐依頼ならエリア名、違えば None。"""
+        if qid in SHIKINA_AREAS:
+            return SHIKINA_AREAS[qid]
+        m = SHIKINA_RE.match(self._title(qid) or "")
+        return m.group(1) if m else None
+
+    def _shikina(self, s, qid, now, acc, name, mapname):
+        """シキナの依頼が消えた。まとめて消える(4エリア一度)ので、SIGNAL_SEC 秒以内は1件にする。175回には数えない。"""
+        area = self.shikina_area(qid)
+        if area is None:
+            return
+        e = s["shikina"]
+        if e is not None and now - e["t"] <= SIGNAL_SEC:
+            if area not in e["areas"]:
+                e["areas"].append(area)
+                self.dirty = True
+            return
+        s["shikina"] = self._event(now, acc, name, "shikina", 0, mapname, areas=[area])
+        self.log("[回廊] {}: シキナの依頼が終わりました(175回には数えません)".format(name or "(キャラ不明)"))
+
     def _flag(self, s, now, acc, name, mapname, end, listed=False):
         if end <= now:
             return
@@ -223,6 +249,9 @@ class CoinLog(object):
         self._report(s, t, acc, name, mapname, "list" if listed else "flag", int(end))
 
     def _report(self, s, t, acc, name, mapname, src, flag_end=None):
+        if src == "exp" and any(x.get("k") == "report" and x.get("char") == name and x.get("flag_end", 0) > t for x in self.events[-200:]):
+            s["hunt"] = s["exp_t"] = None      # 時間制限の間は次の報告ができない = 消えた依頼は破棄
+            return
         extra = {"src": src}
         if flag_end:
             extra["flag_end"] = flag_end
@@ -329,7 +358,7 @@ class CoinLog(object):
         if coin:
             return self._write(now, name, mapname, "{} 硬貨 {}".format(head, pkt[:96].hex()))
         at = -1
-        for i in COIN_IDS:
+        for i in COIN_IDS if pab else ():      # pab の外は、同じ4バイトが偶然入った通信(メールなど)を残さない
             at = pkt.find(struct.pack("<I", i))
             if at >= 0:
                 break

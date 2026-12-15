@@ -3615,6 +3615,7 @@ def run_loop(core, lock, cfg, stop):
     dirty_since = None
     last_stat = time.time()
     last_dmg_save = 0
+    coin_err_t = 0
     last_state_save = last_chars_save = -1e9      # time.monotonic() で数える(PC の時計が戻っても保存が止まらない)
     last_link = 0
     last_prune = time.time() - 86400 + 180      # 起動の3分後に1回、そのあとは1日おき(起動の途中・複数起動のときに書かないように)
@@ -3637,12 +3638,14 @@ def run_loop(core, lock, cfg, stop):
                 with lock:
                     PROBE.flush_due()
             if COIN is not None:                      # 硬貨の所持数の推移を見て、変わっていれば保存
-                try:
-                    with lock:
-                        COIN.sample()
-                        COIN.save()
-                except Exception as e:
-                    print("[回廊] 硬貨の記録を保存できませんでした:", e)
+                for _fn in (COIN.sample, COIN.save):      # 片方の失敗でもう片方を止めない
+                    try:
+                        with lock:
+                            _fn()
+                    except Exception as e:
+                        if time.time() - coin_err_t > 600:
+                            coin_err_t = time.time()
+                            print("[回廊] 硬貨の記録を保存できませんでした:", e)
             if DMG is not None and DMG.changed and time.time() - last_dmg_save > 30:
                 with lock:
                     DMG.changed = False

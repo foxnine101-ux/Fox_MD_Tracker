@@ -91,6 +91,7 @@ if os.environ.get("FOX_SEED_COIN"):      # 回廊タブの討伐報告・硬貨�
     _t = int(time.time())
     mt.COIN.events = [{"t": _t - 5000, "acc": _a, "char": _n, "k": "report", "n": 0, "map": "pab_camp", "src": "flag", "qid": 97714, "area": "農場"},
                       {"t": _t - 3000, "acc": _a, "char": _n, "k": "report", "n": 0, "map": "pab_camp", "src": "exp", "qid": 97704, "area": "庭園"},
+                      {"t": _t - 2500, "acc": _a, "char": _n, "k": "shikina", "n": 0, "map": "pab_camp", "areas": ["庭園", "祭祀場", "回廊", "旧市街地"]},
                       {"t": _t - 2000, "acc": _a, "char": _n, "k": "gain", "n": 1100, "map": "pab_camp"},
                       {"t": _t - 1000, "acc": _a, "char": _n, "k": "use", "n": 500, "map": "pab_camp"}]
     mt.CHARS.chars.setdefault(_n, {}).update(items=[{"index": 1, "itemId": 25749, "count": 600}], items_t=_t)

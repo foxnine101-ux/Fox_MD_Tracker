@@ -173,17 +173,19 @@ function krHuntCount(events, acc, now) {
   const mine = events.filter((e) => e.k === "report" && String(e.acc) === acc);
   const auto = mine.filter((e) => e.t >= ws).length;
   const adj = Number((SETTINGS.kairouHuntAdj || {})[key] || 0);
-  const n = Math.max(0, auto + adj);
-  return { key, auto, adj, n, left: Math.max(0, KR_INFO.huntCap - n), total: mine.length };
+  // 前の版で手で数えた回数(SETTINGS.kairouHunt)は、期間の最初の週にだけ足す
+  const carry = key.startsWith("w20261215|") ? Number((SETTINGS.kairouHunt || {})[acc] || 0) : 0;
+  const n = Math.max(0, auto + carry + adj);
+  return { key, auto, carry, adj, n, left: Math.max(0, KR_INFO.huntCap - n), total: mine.length };
 }
 function krRenderCoin(chars, now) {
   if (!KR_COIN || Date.now() - KR_COIN_AT > 5000) krCoinLoad();
   const D = KR_COIN;
-  let h = `<div class="opts"><span>討伐クエストの報告回数を、クエストの状態の通信から数えます(硬貨の増減は使いません)。<b>まだ実機で確かめていない</b>ので、ゲーム内の回数と違うときは ±1 で直してください。硬貨の欄は参考です。</span></div>`;
+  let h = `<div class="opts"><span>管理官の討伐クエストの報告回数を、クエストの状態の通信から数えます(硬貨の増減は使いません。シキナの依頼は数えません)。<b>まだ実機で確かめていない</b>ので、ゲーム内の回数と違うときは ±1 で直してください。硬貨の欄は参考です。</span></div>`;
   if (!D) { $("#view").innerHTML = h + `<div class="panel empty">読み込み中…</div>`; return; }
   if (D.off || D.err) { $("#view").innerHTML = h + `<div class="panel empty">読めませんでした。${esc(D.err || "起動ログの「[回廊]」を見てください。")}</div>`; return; }
   const ev = D.events || [], hold = D.hold || {};
-  const accs = [...new Set(chars.map((c) => String(accOfChar(c) || "?")).concat(Object.keys(hold), ev.map((e) => String(e.acc))))].filter((a) => a !== "?" || ev.some((e) => String(e.acc) === "?"));
+  const accs = [...new Set(chars.map((c) => String(accOfChar(c) || "?")).concat(Object.keys(hold), ev.map((e) => String(e.acc))))].filter((a, i, all) => a !== "?" || all.length === 1 || ev.some((e) => String(e.acc) === "?"));
   const nextWeek = krWeekStart(now) + 7 * 86400;
   h += `<div class="cards"><div class="panel card"><span class="muted">次のリセット（火曜12:00）</span><b>あと ${remain(nextWeek - now)}</b><span class="muted">${when(nextWeek)}</span></div></div>`;
   h += `<div class="panel"><div class="tablewrap"><table><thead><tr><th class="char evq">アカウント</th><th>今週の報告</th><th>残り</th><th>手で直す</th><th>期間の合計（自動）</th><th>亡国の硬貨（参考）</th><th>手に入れた（参考）</th><th>使った（参考）</th></tr></thead><tbody>`;
@@ -191,7 +193,7 @@ function krRenderCoin(chars, now) {
     const c = krHuntCount(ev, a, now), H = hold[a];
     const sum = (ks) => ev.filter((e) => String(e.acc) === a && ks.includes(e.k)).reduce((s, e) => s + e.n, 0);
     const where = H ? Object.entries(H.chars).filter(([, v]) => v.n).map(([nm, v]) => `${cn(nm)} ${v.n.toLocaleString()}`).concat(H.store ? [`倉庫 ${H.store.toLocaleString()}`] : []).join("・") : "";
-    h += `<tr><td class="char evq">${esc(a === "?" ? "（不明）" : accLabel(a))}</td><td class="cell ${c.n >= KR_INFO.huntCap ? "okc" : ""}"><b>${c.n} / ${KR_INFO.huntCap}</b>${c.adj ? `<span class="when">自動 ${c.auto}・手 ${c.adj > 0 ? "+" : ""}${c.adj}</span>` : ""}</td><td class="cell">${c.left}</td>`;
+    h += `<tr><td class="char evq">${esc(a === "?" ? "（不明）" : accLabel(a))}</td><td class="cell ${c.n >= KR_INFO.huntCap ? "okc" : ""}"><b>${c.n} / ${KR_INFO.huntCap}</b>${c.adj || c.carry ? `<span class="when">自動 ${c.auto}${c.carry ? `・前の手入力 ${c.carry}` : ""}${c.adj ? `・手 ${c.adj > 0 ? "+" : ""}${c.adj}` : ""}</span>` : ""}</td><td class="cell">${c.left}</td>`;
     h += `<td class="cell"><button class="ghost" data-krh="${esc(c.key)}" data-d="-1">−1</button> <button class="ghost" data-krh="${esc(c.key)}" data-d="1">＋1</button> <button class="ghost" data-krh="${esc(c.key)}" data-d="5">＋5</button></td><td class="cell">${c.total}</td>`;
     h += `<td class="cell">${H ? `<b>${H.total.toLocaleString()}</b>${where ? `<span class="when">${esc(where)}</span>` : ""}` : `<span class="none">ー</span>`}</td><td class="cell">${sum(["gain"]).toLocaleString()}</td><td class="cell">${sum(["use"]).toLocaleString()}</td></tr>`;
   }
@@ -207,19 +209,24 @@ function krRenderCoin(chars, now) {
   h += `<details class="panel evbox" open><summary><b>報告の記録</b><span class="evmeta">新しい順に50件</span></summary>`;
   h += reps.length ? `<div class="tablewrap"><table><thead><tr><th>日時</th><th class="char evq">キャラ</th><th>エリア</th><th>見分けた方法</th></tr></thead><tbody>${reps.map((e) => `<tr><td class="evk">${when(e.t)}</td><td class="char evq">${esc(e.char ? cn(e.char) : "（不明）")}</td><td class="evk">${esc(e.area || "不明")}</td><td class="evk">${esc(KR_SRC[e.src] || "")}</td></tr>`).join("")}</tbody></table></div>` : `<p class="hint" style="margin:6px 12px">まだ報告は見ていません。</p>`;
   h += `</details>`;
+  // シキナの依頼(報告回数には数えない)
+  const shk = ev.filter((e) => e.k === "shikina").slice(-20).reverse();
+  if (shk.length) h += `<details class="panel evbox" open><summary><b>シキナの依頼（175回には数えません）</b><span class="evmeta">クエスト一覧から消えた記録(報告か破棄かは区別していません)</span></summary><div class="tablewrap"><table><thead><tr><th>日時</th><th class="char evq">キャラ</th><th>エリア</th></tr></thead><tbody>${shk.map((e) => `<tr><td class="evk">${when(e.t)}</td><td class="char evq">${esc(e.char ? cn(e.char) : "（不明）")}</td><td class="evk">${esc((e.areas || []).join("・"))}</td></tr>`).join("")}</tbody></table></div></details>`;
   // 硬貨の動き(参考)
-  const rows = ev.filter((e) => e.k !== "report").slice(-100).reverse();
+  const rows = ev.filter((e) => KR_KIND[e.k]).slice(-100).reverse();
   h += `<details class="panel evbox"><summary><b>硬貨の動き（参考）</b><span class="evmeta">新しい順に100件</span></summary>`;
   h += rows.length ? `<div class="tablewrap"><table><thead><tr><th>日時</th><th class="char evq">キャラ</th><th>内容</th><th>枚数</th></tr></thead><tbody>${rows.map((e) => `<tr><td class="evk">${when(e.t)}</td><td class="char evq">${esc(e.char ? cn(e.char) : "（不明）")}</td><td class="evk">${esc(KR_KIND[e.k] || e.k)}</td><td class="cell">${["use", "out"].includes(e.k) ? "−" : "+"}${Number(e.n).toLocaleString()}</td></tr>`).join("")}</tbody></table></div>` : `<p class="hint" style="margin:6px 12px">まだ硬貨の増減は見ていません。</p>`;
   h += `</details>`;
   const pts = (D.points || []).slice(-40).reverse();
   if (pts.length) h += `<details class="panel evbox"><summary><b>所持数の推移</b><span class="evmeta">数が変わったときの記録</span></summary><div class="tablewrap"><table><thead><tr><th>日時</th><th class="char evq">アカウント</th><th>所持数</th></tr></thead><tbody>${pts.map((p) => `<tr><td class="evk">${when(p.t)}</td><td class="char evq">${esc(accLabel(p.acc))}</td><td class="cell">${Number(p.n).toLocaleString()}</td></tr>`).join("")}</tbody></table></div></details>`;
+  h += `<p class="hint">期間中(1/12まで)は、数え方を確かめる記録「回廊の記録.txt」をこの PC にだけ書きます(クエストの通信・回廊のマップの NPC の会話など。チャットは残さず、どこにも送りません)。</p>`;
   h += `<div class="muted">出典: ${krLinks()}</div>`;
   $("#view").innerHTML = h;
   $("#view").querySelectorAll("[data-krh]").forEach((b) => b.onclick = () => {
     const o = SETTINGS.kairouHuntAdj = SETTINGS.kairouHuntAdj || {}, k = b.dataset.krh, acc = k.slice(k.indexOf("|") + 1);
     const c = krHuntCount(ev, acc, now);
-    o[k] = Math.max(-c.auto, Math.min(KR_INFO.huntCap - c.auto, c.adj + Number(b.dataset.d)));
+    const base = c.auto + c.carry;
+    o[k] = Math.max(-base, Math.min(KR_INFO.huntCap - base, c.adj + Number(b.dataset.d)));
     saveSettings(); render();
   });
 }

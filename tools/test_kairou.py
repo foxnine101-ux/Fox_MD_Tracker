@@ -164,6 +164,10 @@ const now = j("2026-12-23T10:00:00+09:00"), ev = [
 ctx.SETTINGS.kairouHuntAdj = { "w20261222|1": 3 };
 const hc = vm.runInContext("krHuntCount", ctx)(ev, "1", now);
 out.huntWeek = hc.n === 5 && hc.left === 170 && hc.total === 3 && hc.key === "w20261222|1";
+ctx.SETTINGS.kairouHunt = { "1": 40 };
+const first = vm.runInContext("krHuntCount", ctx)([], "1", j("2026-12-16T10:00:00+09:00"));
+const second = vm.runInContext("krHuntCount", ctx)([], "1", now);
+out.huntCarry = first.n === 40 && second.carry === 0;
 console.log(JSON.stringify(out));
 """
 js = os.path.join(T, "t.js")

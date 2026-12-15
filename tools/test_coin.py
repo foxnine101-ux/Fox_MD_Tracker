@@ -112,6 +112,28 @@ check("シキナの依頼・ほかのクエストは数えない", len(reps(cl))
 step(cl, 60, qdel(97707), qexp(100, kind=0))
 check("クエストではない経験値は合図にしない", len(reps(cl)), n)
 
+# ---- シキナの依頼: 175回には数えないが、残す(2026-12-15 の実機で 97720〜97723 がまとめて消えた) ----
+md, chars, cl = new("s")
+step(cl, 0, qdel(97720), qdel(97721), qdel(97722), qdel(97723))
+check("シキナの依頼はまとめて1件", [(e["k"], e["areas"]) for e in cl.events], [("shikina", ["庭園", "祭祀場", "回廊", "旧市街地"])])
+check("175回の報告には数えない", reps(cl), [])
+step(cl, 1, qexp(100))
+check("あとの経験値があっても報告にしない", reps(cl), [])
+step(cl, 60, qdel(97720))
+check("時間があけば別の1件", len(cl.events), 2)
+md, chars, cl = new("s2")
+md.names = {99003: "深淵の回廊 シキナの討伐依頼（新エリア）"}
+step(cl, 0, qdel(99003))
+check("番号が違ってもシキナはクエスト名で分ける", [(e["k"], e["areas"]) for e in cl.events], [("shikina", ["新エリア"])])
+
+# ---- 時間制限の間の破棄は数えない ----
+md, chars, cl = new("t")
+step(cl, 0, qadd(F, NOW[0] + 1200), qdel(97714))
+step(cl, 300, qdel(97704), qexp(100))
+check("時間制限の間の 破棄+経験値 は数えない", reps(cl), [("農場", "flag")])
+step(cl, 1000, qdel(97706), qexp(100))
+check("時間制限が切れたあとは数える", len(reps(cl)), 2)
+
 # ---- ログイン時の一覧 ----
 md, chars, cl = new("b")
 end = NOW[0] + 600
@@ -204,7 +226,7 @@ check("知らない通信は番号と長さだけ", "op=0ABD len=8 (番号と長
 check("チャットは残さない", "0109" in text or "ひみつ".encode("cp932").hex() in text, False)
 md.conn[K]["map"] = "prontera"
 size = os.path.getsize(cl.logfile)
-step(cl, 1, talk("町の会話"), struct.pack("<HHI", 0x0ABE, 8, 0))
+step(cl, 1, talk("町の会話"), struct.pack("<HHI", 0x0ABE, 8, 0), struct.pack("<HHI", 0x09EB, 8, COIN))
 check("pab の外の会話・知らない通信は残さない", os.path.getsize(cl.logfile), size)
 NOW[0] = coin_core.LOG_TO + 1
 md.conn[K]["map"] = "pab_camp"
