@@ -45,6 +45,19 @@ def qexp(amount, kind=1):
     return struct.pack("<HIqHH", 0x0ACC, AID, amount, 1, kind)
 
 
+def qadd(qid, end):
+    return struct.pack("<HIBII", 0x0B0C, qid, 1, int(NOW[0]), int(end)) + b"\0\0"
+
+
+def qlist(entries):
+    body = b"".join(struct.pack("<IBIIH", qid, 1, int(NOW[0]), int(end), 0) for qid, end in entries)
+    return struct.pack("<HHI", 0x0AFF, 8 + len(body), len(entries)) + body
+
+
+def reps(cl):
+    return [(e.get("area"), e["src"]) for e in cl.events if e["k"] == "report"]
+
+
 def talk(text):
     b = text.encode("cp932") + b"\0"
     return struct.pack("<HHI", 0x00B4, 8 + len(b), 110000001) + b
@@ -58,7 +71,7 @@ def inv(items):
 def new(tag):
     md = md_core.MDCore(now_func=lambda: NOW[0], log=lambda *a: None)
     c = md._c(K)
-    c.update(aid=AID, name=NAME, map=coin_core.CAMP_MAP)
+    c.update(aid=AID, name=NAME, map="pab_camp")
     md.char_info[NAME] = {"account": AID}
     chars = char_core.CharCore(md=md, id2name={str(COIN): "亡国の硬貨", "501": "赤ポーション"}, log=lambda *a: None)
     cl = coin_core.CoinLog(os.path.join(T, tag + ".json"), md=md, chars=chars, logfile=os.path.join(T, tag + ".txt"), now_func=lambda: NOW[0], log=lambda *a: None)
@@ -75,28 +88,64 @@ def step(cl, sec, *pkts):
         cl.feed(K, p)
 
 
-# ---- 報告: 届く順がどちらでも1件 ----
+# ---- 報告: クエストの状態だけで数える ----
+F = coin_core.FLAG_QID
 md, chars, cl = new("a")
-step(cl, 0, qdel(111), qexp(18000000), add(5, 100))
-check("クエストが消える→経験値→硬貨 = 報告1件", kinds(cl), [("report", 100)])
-check("消えたクエストの番号を残す", cl.events[0]["qid"], 111)
-step(cl, 60, add(5, 1000), qdel(222))
-check("硬貨→クエストが消える の順でも報告", kinds(cl)[-1], ("report", 1000))
-step(cl, 60, add(5, 7))
-check("合図が無ければ報告にしない(ただの入手)", kinds(cl)[-1], ("gain", 7))
-step(cl, 30, qdel(333))
-check("時間が離れた合図ではあとから報告にしない", kinds(cl)[-1], ("gain", 7))
-step(cl, 60, qexp(100, kind=0), add(5, 3))
-check("クエストではない経験値は合図にしない", kinds(cl)[-1], ("gain", 3))
+step(cl, 0, add(5, 100), add(5, 1000))
+check("硬貨がいくら増えても報告にしない", reps(cl), [])
+step(cl, 60, qdel(97714), qadd(F, NOW[0] + 1260), qexp(18000000))
+check("討伐依頼が消える→時間制限が付く = 報告1件(硬貨なし)", reps(cl), [("農場", "flag")])
+step(cl, 1300, qadd(F, NOW[0] + 2500), qdel(97704))
+check("時間制限が先に届いてもエリアが付く", reps(cl)[-1], ("庭園", "flag"))
+step(cl, 1300, qdel(97706), qexp(100), qexp(50))
+check("時間制限が来なくても、討伐依頼の完了+経験値で数える(1件だけ)", reps(cl)[2:], [("回廊", "exp")])
+step(cl, 2, qadd(F, NOW[0] + 1200))
+check("経験値で数えたあとに時間制限が来ても増えない", len(reps(cl)), 3)
+step(cl, 1300, qexp(100), qdel(97710))
+check("経験値が先でも数える", reps(cl)[-1], ("森林", "exp"))
+n = len(reps(cl))
+step(cl, 60, qdel(97705))
+step(cl, 60, qexp(100))
+check("破棄(消えるだけ)は数えない・離れた経験値とは結ばない", len(reps(cl)), n)
+step(cl, 60, qdel(97720), qexp(100), qdel(12345), qexp(100))
+check("シキナの依頼・ほかのクエストは数えない", len(reps(cl)), n)
+step(cl, 60, qdel(97707), qexp(100, kind=0))
+check("クエストではない経験値は合図にしない", len(reps(cl)), n)
 
-# ---- pab_camp の外 ----
+# ---- ログイン時の一覧 ----
 md, chars, cl = new("b")
-md.conn[K]["map"] = "prontera"
-step(cl, 60, qdel(1), add(5, 100))
-check("管理官のいないマップでは報告にしない", kinds(cl), [("gain", 100)])
-md.conn[K]["map"] = ""
-step(cl, 60, talk("[管理官]"), qdel(1), add(5, 100))
-check("マップが分からなくても、管理官との会話の直後なら報告", kinds(cl)[-1], ("report", 100))
+end = NOW[0] + 600
+step(cl, 0, qlist([(F, end)]))
+step(cl, 30, qlist([(F, end)]))
+check("一覧に時間制限が残っていれば1件(送り直しは数えない)", reps(cl), [(None, "list")])
+check("報告した時刻は期限の20分前", cl.events[0]["t"], int(end - 1200))
+step(cl, 700, qlist([(F, end)]))
+check("切れた時間制限は数えない", len(reps(cl)), 1)
+md, chars, cl = new("b2")
+md.conn[K]["name"] = None
+step(cl, 0, qlist([(F, NOW[0] + 900)]))
+md.conn[K]["name"] = NAME
+step(cl, 1, qdel(1))
+check("名前が決まる前の一覧は、決まってから数える", [e["char"] for e in cl.events], [NAME])
+
+md, chars, cl = new("b25")
+step(cl, 0, qdel(97714), qexp(10))
+step(cl, 30, qlist([(F, NOW[0] + 1170)]))
+check("経験値で数えた報告は、あとの一覧でもう一度数えない", reps(cl), [("農場", "exp")])
+
+# ---- 番号が増えても名前で拾う ----
+md, chars, cl = new("b3")
+md.names = {99001: "深淵の回廊 討伐依頼（新エリア）", 99002: coin_core.FLAG_TITLE, 99003: "深淵の回廊 シキナの討伐依頼（庭園）"}
+step(cl, 0, qdel(99001), qexp(10))
+step(cl, 1300, qadd(99002, NOW[0] + 2500))
+step(cl, 1300, qdel(99003), qexp(10))
+check("番号が違ってもクエスト名で見分ける", reps(cl), [("新エリア", "exp"), (None, "flag")])
+
+# ---- 前の試用版の記録 ----
+md, chars, cl = new("b4")
+cl.events = [{"t": 1, "acc": "1", "char": "a", "k": "report", "n": 100}]
+cl.save(force=True)
+check("硬貨で判定した古い「報告」は入手に戻す", coin_core.CoinLog(cl.path).events[0]["k"], "gain")
 
 # ---- 使う・倉庫 ----
 md, chars, cl = new("c")
@@ -111,9 +160,6 @@ step(cl, 5, add(7, 100), struct.pack("<HHI", 0x00F6, 3, 100))
 check("倉庫から出した分(00F6 が後)は入手にしない", kinds(cl)[-1], ("in", 100))
 step(cl, 5, struct.pack("<HHI", 0x0125, 3, 50), add(7, 50))
 check("カートから出した分は入手にしない", kinds(cl)[-1], ("in", 50))
-md.conn[K]["map"] = coin_core.CAMP_MAP
-step(cl, 5, qdel(9), add(7, 100), struct.pack("<HHI", 0x00F6, 3, 100))
-check("pab_camp で倉庫から出しても報告にしない", kinds(cl)[-1], ("in", 100))
 
 # ---- 所持数・推移・保存 ----
 md, chars, cl = new("d")
@@ -129,7 +175,7 @@ chars.chars[NAME]["items"] = []
 chars.stores.clear()
 cl.sample()
 check("0 になったことも残す", [p["n"] for p in cl.points], [1140, 0])
-step(cl, 0, qdel(1), add(1, 100))
+step(cl, 0, qdel(97714), qexp(5), add(1, 100))
 check("保存できる", cl.save(), True)
 again = coin_core.CoinLog(cl.path, md=md, chars=chars)
 check("読み直しても同じ", (again.events, again.points), (cl.events, cl.points))
@@ -141,15 +187,16 @@ md, chars, cl = new("d2")
 md.char_info.clear()
 md.account_aids.clear()
 chars.chars[NAME] = {"items": [{"index": 1, "itemId": COIN, "count": 100}], "items_t": 1}
-step(cl, 0, qdel(1), add(1, 100))
+step(cl, 0, add(1, 100))
 check("アカウント番号が記録に無いキャラも、増減と同じ行にまとめる", list(cl.holdings()), [str(AID)])
 
 # ---- 実機の記録 ----
 md, chars, cl = new("e")
 chat = struct.pack("<HH", 0x0109, 24) + "ひみつの話".encode("cp932") + b"\0" * 10
-step(cl, 0, chat, talk("[管理官]"), qdel(91234), add(3, 100), struct.pack("<HHI", 0x0ABC, 8, COIN), struct.pack("<HHI", 0x0ABD, 8, 0))
+step(cl, 0, qlist([(97714, 0), (coin_core.FLAG_QID, NOW[0] + 100)]), chat, talk("[管理官]"), qdel(91234), add(3, 100), struct.pack("<HHI", 0x0ABC, 8, COIN), struct.pack("<HHI", 0x0ABD, 8, 0))
 text = open(cl.logfile, encoding="utf-8").read()
 check("クエストの番号を残す", "クエスト消えた 91234" in text, True)
+check("一覧の深淵クエストを残す", "97714「" in text and "123605「" in text, True)
 check("会話を残す", "[管理官]" in text, True)
 check("硬貨の通信の中身を残す", "op=0B41" in text and "硬貨" in text, True)
 check("知らない通信に硬貨の番号があれば中身を残す", "op=0ABC len=8 硬貨の番号あり" in text, True)
@@ -160,7 +207,7 @@ size = os.path.getsize(cl.logfile)
 step(cl, 1, talk("町の会話"), struct.pack("<HHI", 0x0ABE, 8, 0))
 check("pab の外の会話・知らない通信は残さない", os.path.getsize(cl.logfile), size)
 NOW[0] = coin_core.LOG_TO + 1
-md.conn[K]["map"] = coin_core.CAMP_MAP
+md.conn[K]["map"] = "pab_camp"
 step(cl, 0, qdel(5))
 check("回廊の期間が過ぎたら記録を残さない", os.path.getsize(cl.logfile), size)
 

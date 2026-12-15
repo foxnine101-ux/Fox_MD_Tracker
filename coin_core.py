@@ -1,12 +1,16 @@
-"""深淵の回廊: 討伐クエストの報告回数と亡国の硬貨の増減を数える。あわせて、まだ分からない通信を実機で取るための記録を残す。
+"""深淵の回廊: 討伐クエストの報告回数を数える(クエストの状態の通信で)。亡国の硬貨の増減は参考として別に残す。実機の通信の記録も取る。
 
 - 通信は読むだけ。md_tracker が、char_core より先にここへ渡す(07FA は番号しか無いので、持ち物から消える前に品を調べる)。
 - 保存は 回廊の硬貨.json、実機の記録は 回廊の記録.txt(どちらもこの PC だけ・.gitignore)。
 - チャットは残さない(決めた通信だけ中身を書く。それ以外は通信番号と長さだけ)。
-- 「報告」の判定は実機で未確認: 管理官のいる pab_camp で硬貨が増え、前後 SIGNAL_SEC 秒にクエストが消える/クエストの経験値が来る。
+- 報告の判定(実機で未確認)。硬貨は使わない(ほかのことでも増減するため):
+  A. 「討伐報告時間制限」(123605)のクエストが立つ = 報告した。ログイン時の一覧に残っていれば、止まっていた間の報告も拾う
+  B. A が来ないときの予備: 討伐依頼(97704〜97714)が消え、前後 SIGNAL_SEC 秒にクエストの経験値が来る(破棄は経験値が無いので数えない)
+  番号は Resi のクライアントのクエスト表(2026-11-24 の版)から。新しい番号が増えても拾えるように、クエスト名でも見分ける。
 """
 import json
 import os
+import re
 import struct
 import time
 
@@ -15,10 +19,13 @@ import store_guard
 
 COIN_IDS = {25749}                 # 亡国の硬貨(同梱の名前表)。今年の硬貨がこの番号かは実機で未確認
 COIN_NAME = "亡国の硬貨"            # 名前がぴったり同じ番号も数える((2016S1) などの昔の硬貨は数えない)
-CAMP_MAP = "pab_camp"              # プロンテラ深淵(管理官)
-SIGNAL_SEC = 10                    # 硬貨の増加と「クエストが消えた・経験値」が、この秒数以内なら報告
+HUNT_AREAS = dict(zip(range(97704, 97715), ("庭園", "祭祀場", "回廊", "旧市街地", "表層庭園", "表層回廊", "森林", "渓谷", "草原", "洞窟", "農場")))
+HUNT_RE = re.compile(r"^深淵の回廊[ 　]討伐依頼（(.+?)）")      # シキナの依頼(97720〜)は報告先が違うので含めない
+FLAG_QID = 123605                  # 深淵の回廊 討伐報告時間制限
+FLAG_TITLE = "深淵の回廊 討伐報告時間制限"
+FLAG_SEC = 1200                    # 表の説明: 報告してから20分
+SIGNAL_SEC = 10                    # 同じ報告の通信(フラグ・クエストが消える・経験値)とみなす間隔
 MOVE_SEC = 3                       # 倉庫・カートから出した硬貨とみなす間隔
-OFFICER_SEC = 120                  # マップが分からないときの代わり: 管理官との会話がこの秒数以内
 MAX_EVENTS = 5000
 MAX_POINTS = 3000
 LOG_MAX = 4 * 1024 * 1024
@@ -40,7 +47,7 @@ class CoinLog(object):
         self.conn = {}                    # 接続ごと: 持ち物の番号 → 硬貨か、直前の合図
         self.dirty = False
         self._seen_ops = set()
-        self._last_list = None
+        self._last_list = {}
         self.load()
 
     # ---------- 保存 ----------
@@ -50,6 +57,9 @@ class CoinLog(object):
         self.events = [e for e in d.get("events") or [] if isinstance(e, dict)]
         self.points = [p for p in d.get("points") or [] if isinstance(p, dict)]
         self.dirty = False
+        for e in self.events:      # 前の試用版が硬貨の増え方で判定した「報告」は、ただの入手に戻す
+            if e.get("k") == "report" and "src" not in e:
+                e["k"], self.dirty = "gain", True
 
     def save(self, force=False):
         if not (self.dirty or force) or self.blocked():
@@ -73,7 +83,7 @@ class CoinLog(object):
     def _state(self, key, name):
         s = self.conn.get(key)
         if s is None or (name and s["name"] and s["name"] != name):      # 別のキャラになった接続の記録は持ち越さない
-            s = self.conn[key] = {"name": name, "idx": {}, "sig_t": None, "qid": None, "pend": None, "officer_t": None, "move_t": None, "last": None}
+            s = self.conn[key] = {"name": name, "idx": {}, "hunt": None, "exp_t": None, "rep": None, "late": None, "move_t": None, "last": None}
         if name:
             s["name"] = name
         return s
@@ -103,7 +113,10 @@ class CoinLog(object):
                 pass
 
     def _count(self, key, s, op, pkt, now, name, acc, mapname):
-        """硬貨・報告を数える。硬貨に関係する通信なら True。"""
+        """報告・硬貨を数える。硬貨に関係する通信なら True。"""
+        if s["late"] and name:                                  # 名前が決まる前に届いた一覧のフラグ
+            end, s["late"] = s["late"], None
+            self._flag(s, now, acc, name, mapname, end, listed=True)
         if op == 0x0B41 and len(pkt) >= 10:
             idx, cnt, itid = struct.unpack_from("<HHI", pkt, 2)
             coin = self.is_coin(itid)
@@ -114,11 +127,6 @@ class CoinLog(object):
             e = self._event(now, acc, name, "in" if moved else "gain", cnt, mapname)
             s["move_t"] = None
             s["last"] = None if moved else e
-            if not moved and self._at_officer(s, mapname, now):
-                if s["sig_t"] is not None and now - s["sig_t"] <= SIGNAL_SEC:
-                    self._report(s, e)
-                else:
-                    s["pend"] = e
             return True
         if op == 0x07FA and len(pkt) >= 8:
             reason, idx, amt = struct.unpack_from("<HHH", pkt, 2)
@@ -139,8 +147,7 @@ class CoinLog(object):
             e = s["last"]
             if e is not None and now - e["t"] <= MOVE_SEC and e["n"] == amt:
                 e["k"] = "in"
-                e.pop("qid", None)
-                s["last"] = s["pend"] = None
+                s["last"] = None
                 self.dirty = True
             else:
                 s["move_t"] = now
@@ -148,40 +155,84 @@ class CoinLog(object):
         if op == 0x0125:                                        # カートから消えた(このあと持ち物に入る)
             s["move_t"] = now
             return False
-        if op == md_core.OP_NPC_TALK and len(pkt) > 8:
-            if "管理官" in md_core.cstr(pkt[8:]):
-                s["officer_t"] = now
+        if op in (md_core.OP_QUEST_ADD, md_core.OP_QUEST_ADD_OLD) and len(pkt) >= 15:
+            qid, _act, _qnow, end = struct.unpack_from("<IBII", pkt, 2)
+            if self.is_flag(qid):
+                self._flag(s, now, acc, name, mapname, end)
+            return False
+        if op in (md_core.OP_QUEST_LIST, md_core.OP_QUEST_LIST_OLD):
+            for qid, _act, _qnow, end, _hc in md_core.parse_quest_list(pkt) or []:
+                if self.is_flag(qid) and end > now:
+                    if name:
+                        self._flag(s, now, acc, name, mapname, end, listed=True)
+                    else:
+                        s["late"] = end
             return False
         if op == md_core.OP_QUEST_DEL and len(pkt) >= 6:
-            s["qid"] = struct.unpack_from("<I", pkt, 2)[0]
-            self._signal(s, now)
+            qid = struct.unpack_from("<I", pkt, 2)[0]
+            area = self.hunt_area(qid)
+            if area is None:
+                return False
+            e = s["rep"]
+            if e is not None and now - e["t"] <= SIGNAL_SEC and "qid" not in e:      # フラグが先に届いた報告に、エリアを足す
+                e["qid"], e["area"] = qid, area
+                self.dirty = True
+                return False
+            s["hunt"] = (now, qid, area)
+            if s["exp_t"] is not None and now - s["exp_t"] <= SIGNAL_SEC:
+                self._report(s, now, acc, name, mapname, "exp")
             return False
         if op == md_core.OP_EXP_GAIN and len(pkt) >= 18:
             _aid, amount, _var, kind = struct.unpack_from("<IqHH", pkt, 2)
             if amount > 0 and kind == 1:                        # 1 = クエストの経験値
-                self._signal(s, now)
+                s["exp_t"] = now
+                if s["hunt"] is not None and now - s["hunt"][0] <= SIGNAL_SEC:
+                    self._report(s, now, acc, name, mapname, "exp")
             return False
         return False
 
-    def _signal(self, s, now):
-        s["sig_t"] = now
-        e = s["pend"]
-        if e is not None and now - e["t"] <= SIGNAL_SEC:
-            self._report(s, e)
+    # ---------- 報告 ----------
+    def is_flag(self, qid):
+        return qid == FLAG_QID or self._title(qid) == FLAG_TITLE
 
-    def _report(self, s, e):
-        e["k"] = "report"
-        if s["qid"] is not None:
-            e["qid"] = s["qid"]
-        s["pend"] = None
-        s["sig_t"] = None              # 1回の合図で数える報告は1件
-        self.dirty = True
-        self.log("[回廊] {}: 討伐クエストの報告 硬貨 +{}".format(e["char"] or "(キャラ不明)", e["n"]))
+    def hunt_area(self, qid):
+        """討伐依頼ならエリア名、違えば None。"""
+        if qid in HUNT_AREAS:
+            return HUNT_AREAS[qid]
+        m = HUNT_RE.match(self._title(qid) or "")
+        return m.group(1) if m else None
 
-    def _at_officer(self, s, mapname, now):
-        if mapname:
-            return mapname.startswith(CAMP_MAP)
-        return s["officer_t"] is not None and now - s["officer_t"] <= OFFICER_SEC
+    def _flag(self, s, now, acc, name, mapname, end, listed=False):
+        if end <= now:
+            return
+        for x in reversed(self.events):      # 同じフラグ(マップ移動・キャラ替えで一覧が送り直される)は1回だけ
+            if x.get("k") == "report" and x.get("acc") == acc and abs(x.get("flag_end", -999) - end) < 60:
+                return
+        if listed:                           # 経験値で数えた報告(期限なし)の分が、あとから一覧で見えた
+            for x in reversed(self.events):
+                if x.get("k") == "report" and x.get("acc") == acc and "flag_end" not in x and abs(x["t"] - (end - FLAG_SEC)) < 120:
+                    x["flag_end"] = int(end)
+                    self.dirty = True
+                    return
+        e = s["rep"]
+        if e is not None and not listed and now - e["t"] <= SIGNAL_SEC and "flag_end" not in e:      # 経験値で先に数えた報告
+            e["flag_end"], e["src"] = int(end), "flag"
+            self.dirty = True
+            return
+        t = min(now, end - FLAG_SEC) if listed else now
+        self._report(s, t, acc, name, mapname, "list" if listed else "flag", int(end))
+
+    def _report(self, s, t, acc, name, mapname, src, flag_end=None):
+        extra = {"src": src}
+        if flag_end:
+            extra["flag_end"] = flag_end
+        h = s["hunt"]
+        if h is not None and src != "list" and t - h[0] <= SIGNAL_SEC:
+            extra["qid"], extra["area"] = h[1], h[2]
+            s["hunt"] = None
+        s["rep"] = self._event(t, acc, name, "report", 0, mapname, **extra)
+        s["exp_t"] = None
+        self.log("[回廊] {}: 討伐クエストの報告 {}".format(name or "(キャラ不明)", extra.get("area") or "(エリア不明)"))
 
     def _event(self, now, acc, name, kind, n, mapname, **extra):
         e = dict({"t": int(now), "acc": acc, "char": name, "k": kind, "n": n, "map": mapname}, **extra)
@@ -285,17 +336,16 @@ class CoinLog(object):
         if at >= 0:                  # 交換の窓など、知らない通信に硬貨の番号が入っていた
             lo = max(0, at - 32)
             return self._write(now, name, mapname, "{} 硬貨の番号あり 位置{} {}".format(head, at, pkt[lo:at + 64].hex()))
+        if op in (md_core.OP_QUEST_LIST, md_core.OP_QUEST_LIST_OLD):      # 深淵のクエストはどのマップでも(変わったときだけ)
+            found = sorted((x[0], x[3], x[4]) for x in md_core.parse_quest_list(pkt) or [] if "深淵" in (self._title(x[0]) or "") or x[0] == FLAG_QID or x[0] in HUNT_AREAS)
+            if found and found != self._last_list.get(name):
+                self._last_list[name] = found
+                self._write(now, name, mapname, "{} 一覧の深淵クエスト {}".format(head, " / ".join("{}「{}」期限={} 討伐数の欄={}".format(i, self._title(i), end, hc) for i, end, hc in found)))
+            return
         if not pab:
             return
         if op == md_core.OP_NPC_TALK and len(pkt) > 8:
             return self._write(now, name, mapname, "{} 会話 npc={} {}".format(head, struct.unpack_from("<I", pkt, 4)[0], md_core.cstr(pkt[8:])[:200]))
-        if op in (md_core.OP_QUEST_LIST, md_core.OP_QUEST_LIST_OLD):
-            q = md_core.parse_quest_list(pkt)
-            hunts = sorted(x[0] for x in q or [] if x[4])      # 討伐数のあるクエストだけ
-            if hunts and hunts != self._last_list:
-                self._last_list = hunts
-                self._write(now, name, mapname, "{} 討伐のあるクエスト {}".format(head, " / ".join("{}「{}」".format(i, self._title(i)) for i in hunts)))
-            return
         if op in HEX_OPS:
             return self._write(now, name, mapname, "{} {}".format(head, pkt[:96].hex()))
         if (op, len(pkt)) not in self._seen_ops and len(self._seen_ops) < 600:

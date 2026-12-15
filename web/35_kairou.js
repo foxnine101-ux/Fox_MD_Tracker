@@ -155,8 +155,10 @@ function krRenderDay(chars, now) {
 
 // ---- 討伐・硬貨 ----
 // エリアごとの硬貨は公式の表で分かる分だけ(https://ragnarokonline.gungho.jp/special/corridor-of-the-abyss/quest/)。分からない所は空欄。
-const KR_AREAS = [["農場", 100], ["庭園", 1000], ["回廊", null], ["祭祀場", null], ["旧市街地", null], ["森林", null], ["渓谷", null], ["草原", null], ["洞窟", null]];
-const KR_KIND = { report: "報告", gain: "入手", use: "使用", in: "倉庫・カートから出した", out: "倉庫・カートへ入れた" };
+// 表層庭園・表層回廊はクライアントのクエスト表にはあるが、公式の表には無い。
+const KR_AREAS = [["農場", 100], ["庭園", 1000], ["回廊", null], ["祭祀場", null], ["旧市街地", null], ["森林", null], ["渓谷", null], ["草原", null], ["洞窟", null], ["表層庭園", null], ["表層回廊", null]];
+const KR_KIND = { gain: "入手", use: "使用", in: "倉庫・カートから出した", out: "倉庫・カートへ入れた" };
+const KR_SRC = { flag: "報告の時間制限が付いた", list: "ログイン時の時間制限から", exp: "クエスト完了と経験値" };
 let KR_COIN = null, KR_COIN_AT = 0, KR_COIN_BUSY = false;
 async function krCoinLoad() {
   if (KR_COIN_BUSY) return;
@@ -177,33 +179,37 @@ function krHuntCount(events, acc, now) {
 function krRenderCoin(chars, now) {
   if (!KR_COIN || Date.now() - KR_COIN_AT > 5000) krCoinLoad();
   const D = KR_COIN;
-  let h = `<div class="opts"><span>討伐クエストの報告と亡国の硬貨を、ゲームの通信から数えます。<b>まだ実機で確かめていない</b>ので、ゲーム内の回数と違うときは ±1 で直してください。</span></div>`;
+  let h = `<div class="opts"><span>討伐クエストの報告回数を、クエストの状態の通信から数えます(硬貨の増減は使いません)。<b>まだ実機で確かめていない</b>ので、ゲーム内の回数と違うときは ±1 で直してください。硬貨の欄は参考です。</span></div>`;
   if (!D) { $("#view").innerHTML = h + `<div class="panel empty">読み込み中…</div>`; return; }
   if (D.off || D.err) { $("#view").innerHTML = h + `<div class="panel empty">読めませんでした。${esc(D.err || "起動ログの「[回廊]」を見てください。")}</div>`; return; }
   const ev = D.events || [], hold = D.hold || {};
   const accs = [...new Set(chars.map((c) => String(accOfChar(c) || "?")).concat(Object.keys(hold), ev.map((e) => String(e.acc))))].filter((a) => a !== "?" || ev.some((e) => String(e.acc) === "?"));
   const nextWeek = krWeekStart(now) + 7 * 86400;
   h += `<div class="cards"><div class="panel card"><span class="muted">次のリセット（火曜12:00）</span><b>あと ${remain(nextWeek - now)}</b><span class="muted">${when(nextWeek)}</span></div></div>`;
-  h += `<div class="panel"><div class="tablewrap"><table><thead><tr><th class="char evq">アカウント</th><th>今週の報告</th><th>残り</th><th>手で直す</th><th>期間の合計（自動）</th><th>亡国の硬貨</th><th>手に入れた</th><th>使った</th></tr></thead><tbody>`;
+  h += `<div class="panel"><div class="tablewrap"><table><thead><tr><th class="char evq">アカウント</th><th>今週の報告</th><th>残り</th><th>手で直す</th><th>期間の合計（自動）</th><th>亡国の硬貨（参考）</th><th>手に入れた（参考）</th><th>使った（参考）</th></tr></thead><tbody>`;
   for (const a of accs) {
     const c = krHuntCount(ev, a, now), H = hold[a];
     const sum = (ks) => ev.filter((e) => String(e.acc) === a && ks.includes(e.k)).reduce((s, e) => s + e.n, 0);
     const where = H ? Object.entries(H.chars).filter(([, v]) => v.n).map(([nm, v]) => `${cn(nm)} ${v.n.toLocaleString()}`).concat(H.store ? [`倉庫 ${H.store.toLocaleString()}`] : []).join("・") : "";
     h += `<tr><td class="char evq">${esc(a === "?" ? "（不明）" : accLabel(a))}</td><td class="cell ${c.n >= KR_INFO.huntCap ? "okc" : ""}"><b>${c.n} / ${KR_INFO.huntCap}</b>${c.adj ? `<span class="when">自動 ${c.auto}・手 ${c.adj > 0 ? "+" : ""}${c.adj}</span>` : ""}</td><td class="cell">${c.left}</td>`;
     h += `<td class="cell"><button class="ghost" data-krh="${esc(c.key)}" data-d="-1">−1</button> <button class="ghost" data-krh="${esc(c.key)}" data-d="1">＋1</button> <button class="ghost" data-krh="${esc(c.key)}" data-d="5">＋5</button></td><td class="cell">${c.total}</td>`;
-    h += `<td class="cell">${H ? `<b>${H.total.toLocaleString()}</b>${where ? `<span class="when">${esc(where)}</span>` : ""}` : `<span class="none">ー</span>`}</td><td class="cell">${sum(["report", "gain"]).toLocaleString()}</td><td class="cell">${sum(["use"]).toLocaleString()}</td></tr>`;
+    h += `<td class="cell">${H ? `<b>${H.total.toLocaleString()}</b>${where ? `<span class="when">${esc(where)}</span>` : ""}` : `<span class="none">ー</span>`}</td><td class="cell">${sum(["gain"]).toLocaleString()}</td><td class="cell">${sum(["use"]).toLocaleString()}</td></tr>`;
   }
   h += `</tbody></table></div></div><p class="hint">所持数は、持ち物の一覧（ログインで届く）と開いた倉庫の分です。カートと、一覧を受け取っていないキャラの分は入りません。</p>`;
   // エリア別
   const rep = ev.filter((e) => e.k === "report");
-  const amounts = [...new Set(rep.map((e) => e.n))].sort((x, y) => x - y);
-  h += `<details class="panel evbox" open><summary><b>エリア別の硬貨</b><span class="evmeta">公式の表で分かる分だけ。報告の回数は、もらった枚数が同じものを数えます</span></summary><div class="tablewrap"><table><thead><tr><th class="char evq">エリア</th><th>1回の硬貨（公式）</th><th>この枚数の報告</th></tr></thead><tbody>`;
-  h += KR_AREAS.map(([nm, n]) => `<tr><td class="char evq">${nm}</td><td class="cell">${n ? n.toLocaleString() : ""}</td><td class="cell">${n ? rep.filter((e) => e.n === n).length : ""}</td></tr>`).join("");
-  const other = amounts.filter((n) => !KR_AREAS.some((x) => x[1] === n));
-  h += `</tbody></table></div>${other.length ? `<p class="hint" style="margin:6px 12px">ほかの枚数の報告（エリア未確認）: ${other.map((n) => `${n.toLocaleString()}枚 × ${rep.filter((e) => e.n === n).length}回`).join("、")}</p>` : ""}</details>`;
-  // 推移
-  const rows = ev.slice(-100).reverse();
-  h += `<details class="panel evbox" open><summary><b>硬貨の動き</b><span class="evmeta">新しい順に100件</span></summary>`;
+  h += `<details class="panel evbox" open><summary><b>エリア別の報告</b><span class="evmeta">硬貨の枚数は公式の表で分かる分だけ(参考)</span></summary><div class="tablewrap"><table><thead><tr><th class="char evq">エリア</th><th>1回の硬貨（公式）</th><th>報告した回数</th></tr></thead><tbody>`;
+  h += KR_AREAS.map(([nm, n]) => `<tr><td class="char evq">${nm}</td><td class="cell">${n ? n.toLocaleString() : ""}</td><td class="cell">${rep.filter((e) => e.area === nm).length || ""}</td></tr>`).join("");
+  const unknown = rep.filter((e) => !KR_AREAS.some((x) => x[0] === e.area)).length;
+  h += `</tbody></table></div>${unknown ? `<p class="hint" style="margin:6px 12px">エリアの分からない報告: ${unknown}回</p>` : ""}</details>`;
+  // 報告の記録
+  const reps = rep.slice().sort((x, y) => y.t - x.t).slice(0, 50);
+  h += `<details class="panel evbox" open><summary><b>報告の記録</b><span class="evmeta">新しい順に50件</span></summary>`;
+  h += reps.length ? `<div class="tablewrap"><table><thead><tr><th>日時</th><th class="char evq">キャラ</th><th>エリア</th><th>見分けた方法</th></tr></thead><tbody>${reps.map((e) => `<tr><td class="evk">${when(e.t)}</td><td class="char evq">${esc(e.char ? cn(e.char) : "（不明）")}</td><td class="evk">${esc(e.area || "不明")}</td><td class="evk">${esc(KR_SRC[e.src] || "")}</td></tr>`).join("")}</tbody></table></div>` : `<p class="hint" style="margin:6px 12px">まだ報告は見ていません。</p>`;
+  h += `</details>`;
+  // 硬貨の動き(参考)
+  const rows = ev.filter((e) => e.k !== "report").slice(-100).reverse();
+  h += `<details class="panel evbox"><summary><b>硬貨の動き（参考）</b><span class="evmeta">新しい順に100件</span></summary>`;
   h += rows.length ? `<div class="tablewrap"><table><thead><tr><th>日時</th><th class="char evq">キャラ</th><th>内容</th><th>枚数</th></tr></thead><tbody>${rows.map((e) => `<tr><td class="evk">${when(e.t)}</td><td class="char evq">${esc(e.char ? cn(e.char) : "（不明）")}</td><td class="evk">${esc(KR_KIND[e.k] || e.k)}</td><td class="cell">${["use", "out"].includes(e.k) ? "−" : "+"}${Number(e.n).toLocaleString()}</td></tr>`).join("")}</tbody></table></div>` : `<p class="hint" style="margin:6px 12px">まだ硬貨の増減は見ていません。</p>`;
   h += `</details>`;
   const pts = (D.points || []).slice(-40).reverse();
