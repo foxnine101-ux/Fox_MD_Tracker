@@ -1244,7 +1244,10 @@ def build_payload(core, history=100):
 # ---------------------------------------------------------------
 LIVE_PORT = 8788
 SERVERS_FILE = os.path.join(DATA_HOME, "サーバー.json")   # 見たことのあるサーバー(キャラ選択サーバーの IP)と、そこで遊んだキャラ
-_GAT_DIRS = ["F:/Claude_Data/RO_data/data"]      # 開発者の PC だけ: 取り出したゲームの地図(.gat)の大きさを読む(読むだけ・配らない)。無ければ大きさは不明
+# 開発者の PC だけ: 取り出したゲームの地図(.gat)の大きさを読む(読むだけ・配らない・書かない)。無ければ大きさは不明
+# 順に探す: Yuel の元データ(F:)→ 他の PC に同期で届く写し(C:・受信専用)。環境変数 RO_DATA_DIR(RO_data フォルダ)があればそこだけ
+_GAT_DIRS = [os.path.join(d, "data") for d in ([os.environ["RO_DATA_DIR"]] if os.environ.get("RO_DATA_DIR")
+                                               else ["F:/Claude_Data/RO_data", "C:/Claude_Data/RO_data"])]
 _GAT_SIZE = {}
 
 
