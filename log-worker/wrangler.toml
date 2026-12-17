@@ -1,0 +1,15 @@
+# Fox_MD_Tracker の「ログ送信」の受け口(Worker「fox-md-logs」)。配布用の fox-md-update とは別物
+#   公開(Fox の OK 後だけ):  log-worker で  npx wrangler r2 bucket create fox-md-logs  →  npx wrangler deploy
+#   保存の期限(任意・おすすめ): npx wrangler r2 bucket lifecycle add fox-md-logs expire-logs --prefix logs/ --expire-days 60
+#                                npx wrangler r2 bucket lifecycle add fox-md-logs expire-rl --prefix rl/ --expire-days 1
+#   読み出し: npx wrangler r2 object get fox-md-logs/<キー> --file out.zip(Worker には読み出しの口が無い。鍵・トークンは要らない)
+#   任意: npx wrangler secret put HASH_SALT(IP をハッシュにするときの塩。値はどこにも書かない。無くても動く)
+name = "fox-md-logs"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+workers_dev = true
+
+# 受け取ったログ(zip)の置き場所。配布用の fox-md-releases とは別のバケット(ここから配布物を上書きできないように)
+[[r2_buckets]]
+binding = "LOGS"
+bucket_name = "fox-md-logs"

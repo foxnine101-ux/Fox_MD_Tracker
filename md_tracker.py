@@ -41,7 +41,7 @@ import market_core          # 相場(公式ツールの露店の取引履歴。�
 import zatta_core           # 身内の共有相場(RO相場自動記録が貯めたもの)を受け取るだけ
 import ledger_core          # 家計簿(ゼニーの増減と動いた品。この PC だけ)
 import kairou_core          # 深淵の回廊タブの参加予定(MD予定ボットの日付の募集を読むだけ)
-import moblog_core          # 「ログ送信」: 敵が撃ったEM専用技の被ダメを、確認のうえ古城サイトへ送る
+import logsend_core         # 「ログ送信」(自動更新の逆): ログ・記録から個人情報を抜いて、確認のうえ Fox の受け口(Worker fox-md-logs)へ送る
 import coin_core            # 深淵の回廊: 討伐クエストの報告回数と亡国の硬貨(+まだ分からない通信の実機の記録)
 import death_probe          # 死亡の合図の調査(直近10秒の通信を、死んだかもしれないときだけ 死亡調査.txt に書く。この PC だけ)
 import md_core
@@ -1773,13 +1773,13 @@ def start_live_server(core, lock, cfg):
                     return self._send(200, json.dumps(KAIROU.view(), ensure_ascii=False), "application/json; charset=utf-8")
                 except (ValueError, TypeError) as e:
                     return self._send(400, json.dumps({"error": str(e)}, ensure_ascii=False), "application/json; charset=utf-8")
-            if self.path.split("?")[0] == "/api/moblog" and self._local_only():      # ログ送信: {do:"preview"} で送る中身を返す / {do:"send", digest, sheet, pass} で、見せた中身と同じときだけ送る
+            if self.path.split("?")[0] == "/api/logsend" and self._local_only():      # ログ送信: {do:"preview"} で送るものを作って返す / {do:"send", digest} で、見せたものをそのまま送る
                 try:
                     n = int(self.headers.get("Content-Length") or 0)
                     b = json.loads(self.rfile.read(min(n, 2000)).decode("utf-8") or "{}") if n else {}
-                    if MOBLOG is None or not isinstance(b, dict):
+                    if LOGSEND is None or not isinstance(b, dict):
                         raise ValueError("使えません")
-                    out = MOBLOG.send(b.get("digest"), b.get("sheet"), b.get("pass")) if b.get("do") == "send" else MOBLOG.preview()
+                    out = LOGSEND.send(b.get("digest")) if b.get("do") == "send" else LOGSEND.preview()
                     return self._send(200, json.dumps(out, ensure_ascii=False), "application/json; charset=utf-8")
                 except (ValueError, TypeError) as e:
                     return self._send(400, json.dumps({"ok": False, "error": str(e)}, ensure_ascii=False), "application/json; charset=utf-8")
@@ -2544,9 +2544,57 @@ MARKET = None  # market_core.Market
 SHARED = None  # zatta_core.Shared(身内の共有相場)
 LEDGER = None  # ledger_core.Ledger(家計簿)
 KAIROU = None  # kairou_core.Kairou(回廊タブの参加予定)
-MOBLOG = None  # moblog_core.MobLog(「ログ送信」。状態はメモリだけ)
+LOGSEND = None  # logsend_core.LogSend(「ログ送信」。状態はメモリだけ)
 COIN = None    # coin_core.CoinLog(回廊の討伐報告・亡国の硬貨)
 PROBE = None   # death_probe.DeathProbe(死亡の合図の調査)
+
+
+def _logsend_secret_values():
+    """設定にある鍵・合言葉などの文字(送るものから消す「探し物」にだけ使う。これらのファイル自体は送らない)。"""
+    out = []
+
+    def walk(v):
+        if isinstance(v, str):
+            out.append(v)
+        elif isinstance(v, dict):
+            for x in v.values():
+                walk(x)
+        elif isinstance(v, list):
+            for x in v:
+                walk(x)
+    for name in ("設定.json", "利用キー.json", "回廊の連携.json", "共有の結びつけ.json"):
+        if name.endswith(".json"):
+            try:
+                with open(os.path.join(DATA_HOME, name), "rb") as f:
+                    walk(json.loads(f.read().decode("utf-8-sig")))
+            except (OSError, ValueError):
+                pass
+    return out
+
+
+def _logsend_inputs(lock_=None):
+    """(送ってよいファイルの一覧, 個人情報を消す係)。ファイルは「ログ類と、被ダメ・入場履歴などの記録」だけ(allowlist)。"""
+    texts = [LOG_FILE, os.path.splitext(LOG_FILE)[0] + ".1.txt", os.path.join(DATA_HOME, "エラーログ.txt"), os.path.join(HERE, "アップデートログ.txt"),
+             DEATH_FILE, COIN_LOG_FILE]
+    jsons = [DMG_FILE, DMG_RAW_FILE, STATE_FILE, CHAR_STATE_FILE, COIN_FILE]
+    names, aids, gids = set(), set(), set()
+    core_ = _LOGSEND_CORE[0]
+    if core_ is not None:
+        with _LOGSEND_LOCK[0]:
+            names |= set(core_.chars) | {str(v) for v in core_.gid_name.values()}
+            aids |= {str(a) for a in core_.account_aids}
+            gids |= {str(g) for g in core_.gid_name}
+            if DMG is not None:
+                names |= set(DMG.stats)
+    users, pcs = logsend_core.local_identity()
+    sc = logsend_core.Scrubber(char_names=names, account_ids=aids, char_ids=gids, secrets=_logsend_secret_values(), user_names=users, pc_names=pcs,
+                               data_dirs=[("データ置き場", DATA_HOME), ("インストール先", HERE), ("ユーザーフォルダ", os.path.expanduser("~"))],
+                               server_ips=set(getattr(SERVERS, "known", {}) or {}))
+    return [(p, "text") for p in texts] + [(p, "json") for p in jsons], sc
+
+
+_LOGSEND_CORE = [None]
+_LOGSEND_LOCK = [threading.Lock()]
 
 
 def market_brief():
@@ -3297,17 +3345,13 @@ def main():
         clean_accounts(core)
     except Exception as e:
         print("[MD] アカウントID を片づけられませんでした:", e)
-    global MOBLOG
+    global LOGSEND
+    _LOGSEND_CORE[0] = core
     try:
-        def _moblog_inputs():
-            with lock:
-                if DMG is None:
-                    return {}, (), ()
-                return DMG.stats, set(DMG.monnames), set(core.chars)
-        MOBLOG = moblog_core.MobLog(_moblog_inputs, VERSION, log=print)
+        LOGSEND = logsend_core.LogSend(_logsend_inputs, VERSION, log=print)
     except Exception as e:
         print("[ログ送信] 使えません:", e)
-        MOBLOG = None
+        LOGSEND = None
     global KAIROU
     try:
         KAIROU = kairou_core.Kairou(KAIROU_FILE, log=print)
@@ -3334,6 +3378,7 @@ def main():
         print("[共有相場] 使えません:", e)
         SHARED = None
     lock = threading.Lock()
+    _LOGSEND_LOCK[0] = lock
     start_live_server(core, lock, cfg)   # 画面は先に出す(Npcapが無くても見られるように)
     if OFFICIAL is not None and DMG is not None:
         def _apply_item_names(names):                    # 公式から集めたアイテムの名前を、装備の名前の表に足す(表にある名前・手で付けた名前は変えない)
