@@ -177,7 +177,14 @@ if a.data:      # サーバー(ワールド)と画面の設定も写しを読む
 mt.DATA_HOME = T        # 修復のバックアップ・写しの片づけも一時フォルダで(リポジトリに作らない)
 core.qual = mt.SERVERS.qualify
 mt.SERVERS.on_merge = lambda old, new: mt.merge_server_records(core, old, new)
-mt.start_live_server(core, threading.Lock(), {})
+import logsend_core
+_ML = threading.Lock()
+if os.environ.get("FOX_SEED_LOGSEND"):      # ログ送信の見本(個人情報つきの作りもののログ。通信はしない。送るボタンは受け口が無いので失敗する)
+    open(mt.LOG_FILE, "w", encoding="utf-8").write("[MD] ようこそ 見本キャラ@18.182.57.201 アカウント 1838748 C:\\Users\\sampleuser\\Desktop 192.168.1.5 abc@example.com https://x.example/a?token=zzz\n")
+mt._LOGSEND_CORE[0] = core
+mt._LOGSEND_LOCK[0] = _ML
+mt.LOGSEND = logsend_core.LogSend(mt._logsend_inputs, mt.VERSION, log=print)
+mt.start_live_server(core, _ML, {})
 print("ready: http://127.0.0.1:%d/" % a.port, flush=True)
 try:
     while True:

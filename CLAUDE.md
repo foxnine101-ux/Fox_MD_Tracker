@@ -105,6 +105,7 @@
 - Divine Pride は**開発者の PC でのアイテム名取得だけ**(`tools/update_item_names_dp.py`・キーは `api.txt`/`DP_API_KEY`。アプリにもリポジトリにも入れない・総当たりしない)。モンスターには向かない(jRO の新しいモンスターは空)
 
 ## モンスタータブ・被ダメ
+- **ログ送信(2026-12-17・試験)**: 見出しの「更新」の横のボタン。自動更新の逆で、ログ・記録(動作ログ・エラーログ・被ダメ・入場履歴など。allowlist は `md_tracker._logsend_inputs`)から個人情報(キャラ名・アカウントID・IP・PC のユーザー名・パス・メール・鍵)を抜いた zip を、内容を確かめてから Fox の受け口 Worker `fox-md-logs`(`log-worker/`・R2 `fox-md-logs`。**未デプロイ**)へ送る(`web/38_logsend.js` → `/api/logsend` → `logsend_core`)。設定.json・利用キー.json などの鍵のファイルは送らない。合言葉は無い代わりに 5MB・10分に1回・同じ内容は二度送らない(Worker 側は1時間3回・1日100通)。試験 `tools/test_logsend.py`・`node log-worker/test/worker.test.mjs`。設計メモ `docs/ログ送信_設計.md`
 - **MD の名前とマップの名前(2026-12-06)**: 入場履歴の MD の名前は `md_core._md_by_quest` が「…入場時間制限」のクエストと突き合わせて直す。マップ→名前の学習(`_place_maps`)は新しい記録ほど重く・別のマップの公式名の持ち越しは覚えない。gol1b2・gol2b2 は `map_ledger._MAP_FIX` でマップ名を固定(同じマップを別の MD も使うかもしれない)。試験 `tools/test_md_place.py`
 - **死亡の記録**(v2.58.108): 自分の 0080 理由1 が死亡の合図(jRO 実機で確認)。死亡後の HP は 1。HP は 00B0 変数5 が被ダメのたびに届く。復活は自分の 0148。`dmg_core._life/_took/_death`・`deaths`(100件)・画面は被ダメタブの「死亡の記録」。毒・アイテムの死は被ダメの通信が無い。試験 `tools/test_death_record.py`
 - 場所 `where` は `DmgCore._where`(`MD <@の後ろ>`/`フィールド <マップ名>`/`不明`)。壊れた名前は `md_core.MAP_NAME_OK` で捨て、表示のとき `canon_where` で整える(記録は書きかえない)
