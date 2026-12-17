@@ -41,6 +41,7 @@ import market_core          # 相場(公式ツールの露店の取引履歴。�
 import zatta_core           # 身内の共有相場(RO相場自動記録が貯めたもの)を受け取るだけ
 import ledger_core          # 家計簿(ゼニーの増減と動いた品。この PC だけ)
 import kairou_core          # 深淵の回廊タブの参加予定(MD予定ボットの日付の募集を読むだけ)
+import moblog_core          # 「ログ送信」: 敵が撃ったEM専用技の被ダメを、確認のうえ古城サイトへ送る
 import coin_core            # 深淵の回廊: 討伐クエストの報告回数と亡国の硬貨(+まだ分からない通信の実機の記録)
 import death_probe          # 死亡の合図の調査(直近10秒の通信を、死んだかもしれないときだけ 死亡調査.txt に書く。この PC だけ)
 import md_core
@@ -1772,6 +1773,16 @@ def start_live_server(core, lock, cfg):
                     return self._send(200, json.dumps(KAIROU.view(), ensure_ascii=False), "application/json; charset=utf-8")
                 except (ValueError, TypeError) as e:
                     return self._send(400, json.dumps({"error": str(e)}, ensure_ascii=False), "application/json; charset=utf-8")
+            if self.path.split("?")[0] == "/api/moblog" and self._local_only():      # ログ送信: {do:"preview"} で送る中身を返す / {do:"send", digest, sheet, pass} で、見せた中身と同じときだけ送る
+                try:
+                    n = int(self.headers.get("Content-Length") or 0)
+                    b = json.loads(self.rfile.read(min(n, 2000)).decode("utf-8") or "{}") if n else {}
+                    if MOBLOG is None or not isinstance(b, dict):
+                        raise ValueError("使えません")
+                    out = MOBLOG.send(b.get("digest"), b.get("sheet"), b.get("pass")) if b.get("do") == "send" else MOBLOG.preview()
+                    return self._send(200, json.dumps(out, ensure_ascii=False), "application/json; charset=utf-8")
+                except (ValueError, TypeError) as e:
+                    return self._send(400, json.dumps({"ok": False, "error": str(e)}, ensure_ascii=False), "application/json; charset=utf-8")
             if self.path.split("?")[0] == "/api/mapdb" and self._local_only():          # マップの DB: 1つの MD の表を消す(作り直したいとき)
                 n = int(self.headers.get("Content-Length") or 0)
                 try:
@@ -2533,6 +2544,7 @@ MARKET = None  # market_core.Market
 SHARED = None  # zatta_core.Shared(身内の共有相場)
 LEDGER = None  # ledger_core.Ledger(家計簿)
 KAIROU = None  # kairou_core.Kairou(回廊タブの参加予定)
+MOBLOG = None  # moblog_core.MobLog(「ログ送信」。状態はメモリだけ)
 COIN = None    # coin_core.CoinLog(回廊の討伐報告・亡国の硬貨)
 PROBE = None   # death_probe.DeathProbe(死亡の合図の調査)
 
@@ -3285,6 +3297,17 @@ def main():
         clean_accounts(core)
     except Exception as e:
         print("[MD] アカウントID を片づけられませんでした:", e)
+    global MOBLOG
+    try:
+        def _moblog_inputs():
+            with lock:
+                if DMG is None:
+                    return {}, (), ()
+                return DMG.stats, set(DMG.monnames), set(core.chars)
+        MOBLOG = moblog_core.MobLog(_moblog_inputs, VERSION, log=print)
+    except Exception as e:
+        print("[ログ送信] 使えません:", e)
+        MOBLOG = None
     global KAIROU
     try:
         KAIROU = kairou_core.Kairou(KAIROU_FILE, log=print)

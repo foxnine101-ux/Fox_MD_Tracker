@@ -177,7 +177,20 @@ if a.data:      # サーバー(ワールド)と画面の設定も写しを読む
 mt.DATA_HOME = T        # 修復のバックアップ・写しの片づけも一時フォルダで(リポジトリに作らない)
 core.qual = mt.SERVERS.qualify
 mt.SERVERS.on_merge = lambda old, new: mt.merge_server_records(core, old, new)
-mt.start_live_server(core, threading.Lock(), {})
+import moblog_core
+_ML = threading.Lock()
+if os.environ.get("FOX_SEED_MOBLOG"):      # ログ送信の見本(EM専用技を敵が撃った記録。通信はしない: 送るボタンは本物の古城サイトへは行かない見本のシート名で失敗する)
+    mt.DMG.stats = {"見本キャラ": {"深淵の古城": {"キメラ|コンフラグレーション": [5, 5, 1, 0, 5], "キメラ|ライトニングランド": [2, 5200, 3000, 0, 2], "ミラ|エレメンタルバスター": [4, 4, 1, 0, 4]}}}
+    mt.DMG.monnames = {"キメラ", "ミラ"}
+
+
+def _ml_inputs():
+    with _ML:
+        return mt.DMG.stats, set(mt.DMG.monnames), set(core.chars)
+
+
+mt.MOBLOG = moblog_core.MobLog(_ml_inputs, mt.VERSION, log=print)
+mt.start_live_server(core, _ML, {})
 print("ready: http://127.0.0.1:%d/" % a.port, flush=True)
 try:
     while True:
