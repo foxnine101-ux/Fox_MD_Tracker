@@ -81,6 +81,8 @@ function dmgByGear(cs, w, W, G) {
   }
   return h;
 }
+let DMG_LAZY = {};                        // 場所 -> その場所の箱の HTML を作る関数(まだ開いていないもの)
+const DMG_BOX_FIRST = 6;
 function dmgPlace(w) { return (DATA.dmg_places || {})[w] || w; }      // 場所の名前の見せ方(「MD herbs2」→「隠された花園（保安区域） [herbs2]」)。記録のキーは変えない
 let DMG_CHAR_AUTO = true;                 // キャラを自分で選ぶまでは、いまログインしているキャラを出す
 // 死亡の記録: 自分の 0080(理由1)を合図に、直前10秒の被ダメ・HP・原因をまとめたもの(dmg_core の _death)
@@ -119,11 +121,22 @@ function renderDmg(chars, now) {
     h += `<div class="panel empty">まだ被ダメの記録がありません。<br>Fox_MD_Tracker v2.0.0 以上を起動したまま狩りをすると、受けた攻撃がここにたまります。</div>`;
     $("#view").innerHTML = h + mobGroupsHtml() + skillFixHtml(); bindDmg(); return;
   }
+  // 場所ごとの箱。「すべて」のときは場所が200か所を超えることもあり、全部を一度に作ると数秒かかる(2026-12-17 実測 3.9秒・DOM 17万個)ので、
+  // 新しい DMG_BOX_FIRST か所だけ作り、残りは「開く」を押したときに作る
+  DMG_LAZY = {};
+  let nbox = 0;
   for (const [w, W] of mds) {
     if (DMG_MD && w !== DMG_MD) continue;
     const E = resistMatch(RZ.entries, "", w) || resistFind(RZ.entries, w);
-    h += `<div class="panel dm-box"><div class="dm-h"><b>${esc(dmgPlace(w))}</b><span class="muted">${Object.keys(W).length}種類・装備セットごと・最大ダメージ順</span>${E ? `<a href="#" class="dm-rz" data-rzn="${esc(E.name)}">耐性を見る</a>` : ""}</div>${dmgMix(W)}${statusHtml(DMG_CHAR ? [DMG_CHAR] : withDmg, w)}${dmgByGear(DMG_CHAR ? [DMG_CHAR] : withDmg, w, W, G)}</div>`;
+    const cs = DMG_CHAR ? [DMG_CHAR] : withDmg;
+    const head = `<div class="dm-h"><b>${esc(dmgPlace(w))}</b><span class="muted">${Object.keys(W).length}種類・装備セットごと・最大ダメージ順</span>${E ? `<a href="#" class="dm-rz" data-rzn="${esc(E.name)}">耐性を見る</a>` : ""}`;
+    if (!DMG_MD && nbox >= DMG_BOX_FIRST) {
+      DMG_LAZY[w] = () => `<div class="panel dm-box">${head}</div>${dmgMix(W)}${statusHtml(cs, w)}${dmgByGear(cs, w, W, G)}</div>`;
+      h += `<div class="panel dm-box dm-stub" data-dmstub="${esc(w)}">${head}<button class="ghost" data-dmopen="${esc(w)}">開く</button></div></div>`;
+    } else h += `<div class="panel dm-box">${head}</div>${dmgMix(W)}${statusHtml(cs, w)}${dmgByGear(cs, w, W, G)}</div>`;
+    nbox++;
   }
+  if (Object.keys(DMG_LAZY).length) h += `<div class="hint" style="margin:6px 2px">表示が重くならないよう、新しい ${DMG_BOX_FIRST} か所だけ開いています。残り ${Object.keys(DMG_LAZY).length} か所は「開く」で見られます（上の「場所」で選んでも見られます）。</div>`;
   const rec = (DATA.dmg_recent || []).filter((r) => (!DMG_CHAR || r.char === DMG_CHAR) && (!DMG_MD || r.md === DMG_MD) && (!DMG_GEAR || gearMain(r.gear) === DMG_GEAR)).slice(-60).reverse();
   if (usedGear.size) {
     h += `<h2>装備セット</h2><div class="panel list">${[...usedGear].filter((id) => G[id]).sort((a, b) => G[a].letter.localeCompare(G[b].letter, undefined, { numeric: true })).map((id) =>
@@ -195,6 +208,12 @@ function bindSkillFix() {
 function bindDmg() {
   bindSkillFix();
   bindMobGroups();
+  $("#view").querySelectorAll("[data-dmopen]").forEach((b) => b.onclick = () => {      // 開いていない場所の箱を、この場で作る
+    const w = b.dataset.dmopen, f = DMG_LAZY[w], box = b.closest(".dm-stub");
+    if (!f || !box) return;
+    box.insertAdjacentHTML("afterend", f()); box.remove(); delete DMG_LAZY[w];
+    $("#view").querySelectorAll(".dm-rz").forEach((a) => a.onclick = (e) => { e.preventDefault(); goResist(a.dataset.rzn); });
+  });
   const c = $("#dmc"), m = $("#dmm"), x = $("#dmclear");
   if (c) c.onchange = () => { DMG_CHAR = c.value; DMG_CHAR_AUTO = false; render(); };
   if (m) m.onchange = () => { DMG_MD = m.value; render(); };

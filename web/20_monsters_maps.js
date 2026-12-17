@@ -21,7 +21,11 @@ function renderMons() {
     setTimeout(() => { const b = $("#monrun"); if (b) b.disabled = false; }, 4000);
   };
   { const sk = ((DATA || {}).dmg_skills || []).filter((x) => x.n).sort((a, b) => b.n - a.n); $("#monsk").innerHTML = `<option value="">（受けた技を選ぶ）</option>` + sk.map((x) => `<option value="${esc(x.name)}">${esc(x.name)}（${fmtN(x.n)}回）${x.borrow ? " ・" + esc(x.borrow) : ""}</option>`).join(""); $("#monsk").onchange = (e) => { if (e.target.value) monpSkill(e.target.value); }; }
-  $("#monp").onclick = (e) => { const b = e.target.closest("[data-msk]"); if (b) monpSkill(b.dataset.msk); };
+  $("#monp").onclick = (e) => {
+    const b = e.target.closest("[data-msk]"); if (b) { monpSkill(b.dataset.msk); return; }
+    const m = e.target.closest("[data-monplace]");      // モンスターの「出る場所」のリンク: その場所の一覧へ移る
+    if (m) { e.preventDefault(); MONP.place = m.dataset.monplace; store.set("md_monplace", MONP.place); const s = $("#monsel"); if (s) s.value = MONP.place; monpFill(); window.scrollTo(0, 0); }
+  };
   monpFill();
 }
 const MON_ST = { "確認ずみ": ["#00796b", "資料(MOB専用スキルの解説)と実測で確かめた定義です"], "確定": ["#2e7d32", "通常スキルと種類・属性が同じで、ヒット数も実測と合いました"], "借り": ["#b7791f", "定義が無いので、「M」を外した通常スキルから種類・属性を借りています（ヒット数で確かめられていません）"],
@@ -93,8 +97,11 @@ function monpBody() {
   if (!MONP.place) { el.innerHTML = `<div class="panel empty">まだ記録がありません。ROで戦うと、受けた場所ごとにここに出ます。</div>`; return; }
   const tag = (s) => `<span class="tag" style="${s === "被ダメ" ? "background:#c0392b;color:#fff" : s === "公式" ? "background:#2a6fb0;color:#fff" : ""}">${esc(s)}</span>`;
   const noOff = rows.filter((r) => !r.official).length;
-  el.innerHTML = `<div class="panel tablewrap" style="margin-top:8px"><table><thead><tr><th class="l">モンスター</th><th>Lv</th><th>HP</th><th>属性</th><th>種族</th><th>サイズ</th><th>種類</th><th class="l">使うスキル</th><th class="l">出どころ</th></tr></thead><tbody>${
-    rows.map((r) => `<tr><td class="l"${r.aegis ? ` title="公式のID名: ${esc(r.aegis)}"` : ""}>${esc(r.name)}</td><td>${r.lv ? esc(r.lv) : "-"}</td><td>${r.hp ? esc(typeof r.hp === "number" ? fmtN(r.hp) : r.hp) : "-"}</td><td>${esc(r.ele || "-")}</td><td>${esc(r.race || "-")}</td><td>${esc(r.size || "-")}</td><td>${r.boss ? "ボス" : r.lv ? "一般" : "-"}</td><td class="l muted" style="max-width:380px">${r.skills.length ? r.skills.map((x) => `<button class="ghost mskill" data-msk="${esc(x)}" title="この技の種類・属性・軽減する装備・敵ごとのダメージを見る">${esc(x)}</button>`).join(" ") : r.official ? "-" : `<span title="公式サイトから集めると出ます">未取得</span>`}</td><td class="l">${r.src.map(tag).join(" ")}</td></tr>`).join("")}</tbody></table></div>
+  const where = {};      // モンスター名 -> 出る(見かけた・被ダメを受けた・公式の)場所。いまの場所以外は、押すとその場所の一覧へ移る
+  for (const [pl, list] of Object.entries((MONP.d || {}).places || {})) for (const r of list) (where[r.name] = where[r.name] || []).push(pl);
+  const placeLinks = (n) => { const o = (where[n] || []).filter((w) => w !== MONP.place); return o.length ? o.slice(0, 6).map((w) => `<a href="#" class="monplace" data-monplace="${esc(w)}" title="${esc(w)} のモンスター一覧へ">${esc(w)}</a>`).join("、") + (o.length > 6 ? ` <span class="muted" title="${esc(o.slice(6).join("、"))}">ほか${o.length - 6}</span>` : "") : `<span class="muted">-</span>`; };
+  el.innerHTML = `<div class="panel tablewrap" style="margin-top:8px"><table><thead><tr><th class="l">モンスター</th><th>Lv</th><th>HP</th><th>属性</th><th>種族</th><th>サイズ</th><th>種類</th><th class="l">使うスキル</th><th class="l">出どころ</th><th class="l" title="このモンスターを見かけた・被ダメを受けた・公式で出るとされる、ほかの場所（押すとその場所へ）">出る場所</th></tr></thead><tbody>${
+    rows.map((r) => `<tr><td class="l"${r.aegis ? ` title="公式のID名: ${esc(r.aegis)}"` : ""}>${esc(r.name)}</td><td>${r.lv ? esc(r.lv) : "-"}</td><td>${r.hp ? esc(typeof r.hp === "number" ? fmtN(r.hp) : r.hp) : "-"}</td><td>${esc(r.ele || "-")}</td><td>${esc(r.race || "-")}</td><td>${esc(r.size || "-")}</td><td>${r.boss ? "ボス" : r.lv ? "一般" : "-"}</td><td class="l muted" style="max-width:380px">${r.skills.length ? r.skills.map((x) => `<button class="ghost mskill" data-msk="${esc(x)}" title="この技の種類・属性・軽減する装備・敵ごとのダメージを見る">${esc(x)}</button>`).join(" ") : r.official ? "-" : `<span title="公式サイトから集めると出ます">未取得</span>`}</td><td class="l">${r.src.map(tag).join(" ")}</td><td class="l">${placeLinks(r.name)}</td></tr>`).join("")}</tbody></table></div>
     ${noOff ? `<p class="hint">公式サイトの情報が未取得のモンスターが ${noOff} 体います。「足りない情報を公式サイトから集める」で、時間をあけて少しずつ集めます。</p>` : ""}`;
 }
 
