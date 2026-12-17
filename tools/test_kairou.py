@@ -131,7 +131,7 @@ vm.createContext(ctx);
 const base = fs.readFileSync(process.argv[3], "utf8"), ba = base.indexOf("const krKey"), bb = base.indexOf("// キャラ c の グループ G の「また入れる時刻」");
 if (ba < 0 || bb < ba) throw new Error("01_base.js に krLastIn が見つかりません");
 vm.runInContext(base.slice(ba, bb), ctx);
-vm.runInContext(fs.readFileSync(process.argv[2], "utf8") + "\nObject.assign(this, { KR_SHEET_RE, krPeriod, krDay });", ctx);
+vm.runInContext(fs.readFileSync(process.argv[2], "utf8") + "\nObject.assign(this, { krPeriod, krDay });", ctx);
 const j = (s) => Date.parse(s) / 1000;
 const out = {
   wsTueBefore: ctx.krWeekStart(j("2026-12-15T11:59:00+09:00")) === j("2026-12-08T12:00:00+09:00"),
@@ -143,9 +143,7 @@ const out = {
   siegeNoon: ctx.krNextSiege(j("2026-12-16T12:00:00+09:00")) === j("2026-12-16T15:00:00+09:00"),
   siegeEve: ctx.krNextSiege(j("2026-12-16T15:00:00+09:00")) === j("2026-12-16T22:30:00+09:00"),
   siegeNight: ctx.krNextSiege(j("2026-12-16T23:00:00+09:00")) === j("2026-12-17T15:00:00+09:00"),
-  tab: ctx.TABS.some((t) => t[0] === "kairou") && ctx.TAB_GROUPS.kairou.length === 5,
-  sheetOk: ctx.KR_SHEET_RE.test("https://docs.google.com/spreadsheets/d/abcDEF_123-x/edit#gid=0"),
-  sheetNg: !ctx.KR_SHEET_RE.test("https://evil.example/spreadsheets/d/x") && !ctx.KR_SHEET_RE.test("javascript:alert(1)"),
+  tab: ctx.TABS.some((t) => t[0] === "kairou") && ctx.TAB_GROUPS.kairou.length === 3,
 };
 ctx.DATA = { history: [{ char: "A", md: "深淵の回廊", t: 100 }, { char: "A", md: "シミュレーション戦闘", t: 500 }, { char: "B", md: "深淵の回廊", t: 300 }],
              chars: { A: { entered: { "9": 200 } }, B: {}, C: {} } };
