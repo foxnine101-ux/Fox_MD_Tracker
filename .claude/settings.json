@@ -1,0 +1,8 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(PYTHONIOENCODING=utf-8 python tools/release.py *)",
+      "Bash(python tools/release.py *)"
+    ]
+  }
+}
